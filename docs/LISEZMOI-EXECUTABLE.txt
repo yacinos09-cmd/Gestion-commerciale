@@ -1,0 +1,34 @@
+RégieMédia — version exécutable
+================================
+
+1. Copiez ce dossier sur le poste qui servira de SERVEUR (il doit rester allumé
+   pendant les heures de travail). La base de données sera créée dans un
+   sous-dossier « data » à côté de l'exécutable : ne le supprimez pas.
+
+2. Lancez le serveur :
+   - Windows : double-cliquez sur RegieMedia.exe.
+     Au premier lancement, Windows demande l'autorisation du pare-feu :
+     cochez « Réseaux privés » puis « Autoriser l'accès ».
+   - macOS : ouvrez le Terminal dans ce dossier et tapez :
+         xattr -dr com.apple.quarantine RegieMedia ; ./RegieMedia
+     (la première commande retire le blocage Gatekeeper d'une application
+     téléchargée et non signée).
+
+3. La fenêtre affiche les adresses à utiliser, par exemple :
+       Autres postes : http://192.168.1.20:8000
+   Sur les autres postes du réseau, ouvrez cette adresse dans Chrome, Edge,
+   Firefox ou Safari. Rien à installer sur ces postes.
+
+4. Première connexion : identifiant « admin », mot de passe « admin ».
+   Le logiciel vous demande aussitôt de choisir un nouveau mot de passe.
+   Créez ensuite les comptes de l'équipe dans « Utilisateurs & droits ».
+
+Options utiles (à ajouter après le nom du programme) :
+   --demo          ajoute des données d'exemple (base vide uniquement)
+   --port 8080     change le port
+   --reset-admin   remet le mot de passe du compte admin à « admin »
+   --data CHEMIN   place la base de données dans un autre dossier
+
+Sauvegardes : automatiques chaque jour dans data/backups (14 conservées),
+et téléchargeables depuis « Paramètres & sauvegardes ».
+Pour arrêter le serveur : fermez la fenêtre ou faites Ctrl+C.
