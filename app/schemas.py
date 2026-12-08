@@ -1,0 +1,132 @@
+"""Modèles de validation des données entrantes (Pydantic)."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+Role = Literal["admin", "commercial", "production", "lecture"]
+Media = Literal["TV", "RADIO"]
+Stage = Literal["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"]
+SpotStatus = Literal["EN_PRODUCTION", "VALIDE", "EN_COURS", "TERMINE"]
+SlotCategory = Literal["AVANT_JT", "APRES_JT", "PROGRAMME", "RADIO"]
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6, max_length=200)
+
+
+class UserIn(BaseModel):
+    username: str = Field(min_length=2, max_length=60, pattern=r"^[A-Za-z0-9._-]+$")
+    full_name: str = Field(default="", max_length=120)
+    role: Role
+    active: bool = True
+    password: Optional[str] = Field(default=None, min_length=6, max_length=200)
+
+
+class ClientIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    contact_name: str = ""
+    email: str = ""
+    phone: str = ""
+    sector: str = ""
+    address: str = ""
+    notes: str = ""
+
+
+class CampaignIn(BaseModel):
+    client_id: int
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    budget: Optional[float] = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "CampaignIn":
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("La date de fin de campagne précède la date de début")
+        return self
+
+
+class ProductionIn(BaseModel):
+    client_id: int
+    campaign_id: Optional[int] = None
+    title: str = Field(min_length=1, max_length=200)
+    media: Media
+    format: str = ""
+    responsible: str = ""
+    deadline: Optional[date] = None
+    stage: Stage = "BRIEF"
+    brief: str = ""
+    deliverables: str = ""
+    notes: str = ""
+
+
+class StageIn(BaseModel):
+    stage: Stage
+    comment: str = Field(default="", max_length=500)
+
+
+class PlacementIn(BaseModel):
+    slot_id: int
+    passages_per_day: int = Field(default=1, ge=1, le=50)
+
+
+class SpotIn(BaseModel):
+    campaign_id: int
+    production_id: Optional[int] = None
+    media: Media
+    reference: str = Field(default="", max_length=60)
+    title: str = Field(min_length=1, max_length=200)
+    duration_sec: int = Field(default=30, ge=1, le=600)
+    status: SpotStatus = "EN_PRODUCTION"
+    start_date: date
+    end_date: date
+    active_days: str = Field(default="1111111", pattern=r"^[01]{7}$")
+    notes: str = ""
+    placements: list[PlacementIn] = []
+
+    @model_validator(mode="after")
+    def check_dates(self) -> "SpotIn":
+        if self.end_date < self.start_date:
+            raise ValueError("Période invalide : la date de fin de diffusion précède la date de début")
+        ids = [p.slot_id for p in self.placements]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Un même créneau est programmé deux fois pour ce spot")
+        return self
+
+
+class SlotIn(BaseModel):
+    media: Media
+    category: SlotCategory
+    name: str = Field(min_length=1, max_length=120)
+    start_time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
+    end_time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
+    capacity_sec: int = Field(default=180, ge=0, le=7200)
+    active: bool = True
+    sort_order: int = 0
+
+    @field_validator("category")
+    @classmethod
+    def radio_category(cls, v: str, info) -> str:  # type: ignore[no-untyped-def]
+        media = info.data.get("media")
+        if media == "RADIO" and v != "RADIO":
+            raise ValueError("Un créneau radio doit avoir la catégorie « Écran radio »")
+        if media == "TV" and v == "RADIO":
+            raise ValueError("Un créneau TV doit être Avant JT, Après JT ou Dans les programmes")
+        return v
+
+
+class SettingsIn(BaseModel):
+    station_name: str = Field(min_length=1, max_length=120)
+    alert_days_warning: int = Field(ge=1, le=90)
+    alert_days_critical: int = Field(ge=0, le=60)
+    production_alert_days: int = Field(ge=0, le=60)
