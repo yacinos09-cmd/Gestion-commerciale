@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from . import config, logic
 from .db import get_db, one, rows
 from .realtime import hub
-from .schemas import CampaignIn, ClientIn, ProductionIn, SpotIn, StageIn
+from .schemas import CampaignIn, ClientIn, ProductionIn, SpotIn, StageIn, VoicesIn
 from .security import ADMIN, ANY_ROLE, COMMERCIAL, PRODUCTION, audit
 
 router = APIRouter(prefix="/api")
@@ -55,6 +55,9 @@ def get_client(client_id: int, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connec
     c["spots"] = logic.enrich_spots(conn, rows(conn.execute(
         logic.SPOT_SELECT + " WHERE c.client_id = ? ORDER BY s.start_date DESC", (client_id,))))
     c["productions"] = rows(conn.execute("SELECT * FROM productions WHERE client_id = ? ORDER BY created_at DESC", (client_id,)))
+    c["visits"] = rows(conn.execute(
+        "SELECT v.*, u.full_name AS commercial, u.color AS commercial_color FROM prospect_visits v"
+        " JOIN users u ON u.id = v.user_id WHERE v.client_id = ? ORDER BY v.visit_date DESC", (client_id,)))
     return c
 
 
@@ -174,9 +177,12 @@ PRODUCTION_SELECT = """SELECT p.*, cl.name AS client_name, c.name AS campaign_na
 
 def _enrich_productions(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     _, _, days = logic.thresholds(conn)
+    vos = logic.voiceovers_for(conn, [p["id"] for p in items])
     for p in items:
         p["alert"] = logic.production_alert(p, days)
         p["stage_label"] = config.STAGE_LABELS.get(p["stage"], p["stage"])
+        p["voiceovers"] = vos.get(p["id"], [])
+        p["vo_missing"] = [v["label"] for v in p["voiceovers"] if v["required"] and not v["recorded"]]
     return items
 
 
@@ -223,6 +229,8 @@ def create_production(data: ProductionIn, user: dict = Depends(PRODUCTION),
          _ds(data.deadline), data.stage, data.brief, data.deliverables, data.notes))
     conn.execute("INSERT INTO production_history(production_id, user_id, from_stage, to_stage, comment) VALUES (?,?,NULL,?,?)",
                  (cur.lastrowid, user["id"], data.stage, "Création de la fiche"))
+    if data.voiceovers:
+        logic.save_voiceovers(conn, cur.lastrowid, data.voiceovers, user.get("full_name") or user["username"])
     _done(conn, user, "création", "production", cur.lastrowid, data.title, "productions")
     return get_production(cur.lastrowid, user, conn)
 
@@ -242,6 +250,9 @@ def update_production(prod_id: int, data: ProductionIn, user: dict = Depends(PRO
     if old["stage"] != data.stage:
         conn.execute("INSERT INTO production_history(production_id, user_id, from_stage, to_stage, comment) VALUES (?,?,?,?,?)",
                      (prod_id, user["id"], old["stage"], data.stage, ""))
+    if data.voiceovers is not None:
+        _log_voices(conn, prod_id, data.stage,
+                    logic.save_voiceovers(conn, prod_id, data.voiceovers, user.get("full_name") or user["username"]), user)
     _done(conn, user, "modification", "production", prod_id, data.title, "productions")
     return get_production(prod_id, user, conn)
 
@@ -258,6 +269,25 @@ def set_stage(prod_id: int, data: StageIn, user: dict = Depends(PRODUCTION),
                      (prod_id, user["id"], old["stage"], data.stage, data.comment))
         _done(conn, user, "étape", "production", prod_id,
               f"{old['title']} : {config.STAGE_LABELS[old['stage']]} → {config.STAGE_LABELS[data.stage]}", "productions")
+    return get_production(prod_id, user, conn)
+
+
+def _log_voices(conn: sqlite3.Connection, prod_id: int, stage: str, changes: list[str], user: dict) -> None:
+    if changes:
+        conn.execute("INSERT INTO production_history(production_id, user_id, from_stage, to_stage, comment) VALUES (?,?,?,?,?)",
+                     (prod_id, user["id"], stage, stage, "Voix off : " + ", ".join(changes)))
+
+
+@router.put("/productions/{prod_id}/voiceovers")
+def set_voiceovers(prod_id: int, data: VoicesIn, user: dict = Depends(PRODUCTION),
+                   conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    p = one(conn, "SELECT * FROM productions WHERE id = ?", (prod_id,))
+    if not p:
+        raise HTTPException(404, "Production introuvable")
+    changes = logic.save_voiceovers(conn, prod_id, data.items, user.get("full_name") or user["username"])
+    if changes:
+        _log_voices(conn, prod_id, p["stage"], changes, user)
+        _done(conn, user, "voix off", "production", prod_id, f"{p['title']} : " + ", ".join(changes), "productions")
     return get_production(prod_id, user, conn)
 
 
