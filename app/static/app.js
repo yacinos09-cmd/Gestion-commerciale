@@ -29,6 +29,10 @@ const STAGE_LABEL = { BRIEF: "Brief validé", TOURNAGE: "Tournage / Enregistreme
 const STATUS_LABEL = { EN_PRODUCTION: "En production", VALIDE: "Validé / Bon à diffuser", EN_COURS: "En cours", TERMINE: "Terminé" };
 const CAT_LABEL = { AVANT_JT: "Avant les Journaux", APRES_JT: "Après les Journaux", PROGRAMME: "Dans les programmes", RADIO: "Écran radio" };
 const DAYS = ["L", "M", "M", "J", "V", "S", "D"];
+const LANGS = [["AF", "Afar"], ["FR", "Français"], ["AR", "Arabe"], ["SO", "Somali"], ["EN", "Anglais"]];
+const RESULT_LABEL = { BON: "Bon résultat", PROMESSE: "Promesse sans engagement", MAUVAIS: "Mauvais résultat" };
+const RESULT_SHORT = { BON: "Bon", PROMESSE: "Promesse", MAUVAIS: "Mauvais" };
+const VISIT_STATUS = { PREVUE: "Prévue", REALISEE: "Réalisée", ANNULEE: "Annulée" };
 const DAY_NAMES = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."];
 const MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
@@ -94,7 +98,6 @@ function modal({ title, body, wide = false, buttons = [], onMount }) {
       finally { btn.disabled = false; }
     };
   });
-  bg.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
   root.appendChild(bg);
   onMount && onMount(bg, close);
   const first = $("input:not([type=hidden]):not([type=checkbox]), select, textarea", bg);
@@ -272,6 +275,7 @@ const ROUTES = [
   { sep: "Commercial" },
   { path: "clients", label: "Clients", ico: "☰", view: viewClients },
   { path: "campagnes", label: "Campagnes", ico: "◆", view: viewCampaigns },
+  { path: "prospection", label: "Planning de prospection", ico: "◎", view: viewProspection },
   { sep: "Administration", admin: true },
   { path: "utilisateurs", label: "Utilisateurs & droits", ico: "⚿", view: viewUsers, admin: true },
   { path: "creneaux", label: "Créneaux & écrans", ico: "◷", view: viewSlots, admin: true },
@@ -425,7 +429,14 @@ function prodItem(p) {
   return `<div class="prod-item" data-prod="${p.id}">
     <div class="row">${mediaBadge(p.media)}<span class="name">${esc(p.title)}</span><span class="spacer" style="flex:1"></span><span class="badge ${p.alert.level}">${esc(p.alert.label)}</span></div>
     <div class="meta">${esc(p.client_name)} · ${esc(p.format || "format ?")} · Resp. ${esc(p.responsible || "—")} · Échéance <b>${fmtDate(p.deadline)}</b></div>
-    ${stepper(p)}</div>`;
+    ${stepper(p)}${voChips(p)}</div>`;
+}
+
+/** Pastilles des voix off : grise = non prévue, orange = prévue non enregistrée, verte = enregistrée */
+function voChips(p, force = false) {
+  const vo = p.voiceovers || [];
+  if (!force && !vo.some((v) => v.required)) return "";
+  return `<div class="vo-chips" title="Voix off">${vo.map((v) => `<span class="vo ${v.recorded ? "rec" : v.required ? "req" : ""}" title="${esc(v.label)} : ${v.recorded ? "enregistrée" : v.required ? "à enregistrer" : "non prévue"}">${v.recorded ? "✓ " : ""}${v.lang}</span>`).join("")}</div>`;
 }
 
 function bindRows(root) {
@@ -474,8 +485,9 @@ async function viewPlanning(view) {
 
   view.innerHTML = `
     <div class="page-head"><h1>Planning prévisionnel de diffusion</h1><div class="spacer"></div>
-      <button class="btn no-print" onclick="window.print()">Imprimer</button>
+      <button class="btn no-print" id="p-print">🖨 Imprimer</button>
       ${can.commercial() ? `<button class="btn primary" id="new-spot">+ Programmer un spot</button>` : ""}</div>
+    ${printHead("Planning prévisionnel de diffusion", `${title}${P.media ? " · " + (P.media === "TV" ? "Télévision" : "Radio") : ""}${P.client ? " · " + (clients.find((c) => String(c.id) === String(P.client))?.name || "") : ""}`)}
     <div class="toolbar">
       <div class="seg" id="p-view">${[["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <button class="btn" id="p-prev">◀</button><button class="btn" id="p-today">Aujourd'hui</button><button class="btn" id="p-next">▶</button>
@@ -512,6 +524,7 @@ async function viewPlanning(view) {
   $("#p-prev").onclick = () => shift(-1);
   $("#p-next").onclick = () => shift(1);
   $("#p-today").onclick = () => { P.start = iso(new Date()); render(); };
+  $("#p-print").onclick = () => printPage(`Planning diffusion ${iso(start)}`);
   $("#p-date").onchange = (e) => { if (e.target.value) { P.start = e.target.value; render(); } };
   $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
   $$("[data-cell]", view).forEach((el) => el.onclick = () => { P.view = "day"; P.start = el.dataset.cell.split("|")[0]; render(); });
@@ -695,6 +708,7 @@ async function viewProductions(view) {
         ${col.map((p) => `<div class="kcard" data-prod="${p.id}">
           <div class="name">${esc(p.title)}</div>
           <div class="meta">${esc(p.client_name)}<br>${esc(p.format || "")} · ${esc(p.responsible || "—")}</div>
+          ${voChips(p)}
           <div class="foot">${mediaBadge(p.media)}<span class="badge ${p.alert.level}">${esc(p.alert.label)}</span>
             ${can.production() && !f.archived ? `<span class="move">${idx > 0 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx - 1]}" title="Étape précédente">◀</button>` : ""}${idx < 4 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx + 1]}" title="Étape suivante : ${STAGE_LABEL[STAGES[idx + 1]]}">▶</button>` : ""}</span>` : ""}
           </div></div>`).join("") || `<div class="muted small" style="padding:8px">—</div>`}</div>`;
@@ -702,6 +716,8 @@ async function viewProductions(view) {
     bindRows(view);
     $$("[data-move]", view).forEach((b) => b.onclick = async (e) => {
       e.stopPropagation();
+      const prod = list.find((x) => x.id === Number(b.dataset.move));
+      if (!(await confirmVoices(prod, b.dataset.to))) return;
       try { await api("POST", `/api/productions/${b.dataset.move}/stage`, { stage: b.dataset.to }); toast(`Étape : ${STAGE_LABEL[b.dataset.to]}`, "ok"); }
       catch (err) { toast(err.message, "error"); }
     });
@@ -743,15 +759,51 @@ async function openProduction(id) {
           <h3>Livrables</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.deliverables || "—")}</p>
           ${p.notes ? `<h3>Notes</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.notes)}</p>` : ""}</div>
       </div>
+      <h3 style="margin-top:14px">Voix off</h3>
+      <div id="vo-box"></div>
       <h3 style="margin-top:14px">Historique</h3>
-      <ul class="timeline">${p.history.map((h) => `<li><b>${esc(STAGE_LABEL[h.to_stage])}</b> ${h.from_stage ? `<span class="muted">(depuis ${esc(STAGE_SHORT[h.from_stage])})</span>` : ""} — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
+      <ul class="timeline">${p.history.map((h) => `<li><b>${h.from_stage === h.to_stage ? "Voix off" : esc(STAGE_LABEL[h.to_stage])}</b> ${h.from_stage && h.from_stage !== h.to_stage ? `<span class="muted">(depuis ${esc(STAGE_SHORT[h.from_stage])})</span>` : ""} — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
     onMount: (el, close) => {
+      drawVoices($("#vo-box", el), p);
       $$("[data-stage]", el).forEach((b) => b.onclick = async () => {
+        if (!(await confirmVoices(p, b.dataset.stage))) return;
         try { await api("POST", `/api/productions/${id}/stage`, { stage: b.dataset.stage, comment: $("#stage-comment", el).value }); close(); toast(`Étape : ${STAGE_LABEL[b.dataset.stage]}`, "ok"); openProduction(id); }
         catch (e) { toast(e.message, "error"); }
       });
       $$("[data-open-spot]", el).forEach((a) => a.onclick = () => { close(); openSpot(Number(a.dataset.openSpot)); });
     },
+  });
+}
+
+async function confirmVoices(p, toStage) {
+  if (toStage !== "PRET" || !p?.vo_missing?.length) return true;
+  return confirmBox(`Voix off pas encore enregistrées : ${p.vo_missing.join(", ")}. Passer quand même en « Prêt antenne » ?`, "Passer en Prêt antenne", "primary");
+}
+
+/** Tableau des voix off avec cases à cocher, enregistrées immédiatement. */
+function drawVoices(box, p) {
+  const editable = can.production() && !p.archived;
+  const vo = p.voiceovers;
+  const done = vo.filter((v) => v.recorded).length, req = vo.filter((v) => v.required).length;
+  box.innerHTML = `<table class="vo-table"><thead><tr><th>Langue</th><th>Prévue</th><th>Enregistrée</th><th>Détail</th></tr></thead><tbody>
+    ${vo.map((v) => `<tr class="${v.recorded ? "vo-ok" : v.required ? "vo-wait" : ""}"><td><b>${esc(v.label)}</b> <span class="muted small">${v.lang}</span></td>
+      <td><input type="checkbox" class="big" data-vo-req="${v.lang}" ${v.required ? "checked" : ""} ${editable ? "" : "disabled"}></td>
+      <td><input type="checkbox" class="big" data-vo-rec="${v.lang}" ${v.recorded ? "checked" : ""} ${editable ? "" : "disabled"}></td>
+      <td class="small muted">${v.recorded ? `le ${fmtDateTime(v.recorded_at)}${v.recorded_by ? " par " + esc(v.recorded_by) : ""}` : v.required ? "à enregistrer" : "—"}</td></tr>`).join("")}
+    </tbody></table>
+    <div class="small muted" style="margin-top:6px">${req ? `${done}/${req} voix off enregistrée(s)` : "Aucune voix off prévue"}${editable ? " · les cases sont enregistrées immédiatement" : ""}</div>`;
+  if (!editable) return;
+  $$("input[type=checkbox]", box).forEach((cb) => cb.onchange = async () => {
+    const lang = cb.dataset.voReq || cb.dataset.voRec;
+    const cur = vo.find((v) => v.lang === lang);
+    const item = cb.dataset.voReq ? { lang, required: cb.checked, recorded: cb.checked ? cur.recorded : false }
+      : { lang, required: cb.checked || cur.required, recorded: cb.checked };
+    try {
+      const np = await api("PUT", `/api/productions/${p.id}/voiceovers`, { items: [item] });
+      Object.assign(p, { voiceovers: np.voiceovers, vo_missing: np.vo_missing });
+      drawVoices(box, p);
+      toast(item.recorded && !cur.recorded ? `Voix off ${cur.label} enregistrée ✓` : "Voix off mise à jour", "ok");
+    } catch (e) { toast(e.message, "error"); cb.checked = !cb.checked; }
   });
 }
 
@@ -771,6 +823,13 @@ async function productionForm(p = null) {
     { name: "brief", label: "Brief", type: "textarea", full: true },
     { name: "deliverables", label: "Livrables attendus", type: "textarea", full: true },
     { name: "notes", label: "Notes", type: "textarea", full: true },
+    { type: "html", full: true, html: `<label>Voix off (cochez les langues prévues, puis celles déjà enregistrées)</label>
+      <div class="vo-grid">${LANGS.map(([code, label]) => {
+        const cur = (v.voiceovers || []).find((x) => x.lang === code) || {};
+        return `<div class="vo-cell"><b>${label}</b>
+          <label class="inline"><input type="checkbox" data-f-req="${code}" ${cur.required ? "checked" : ""}> Prévue</label>
+          <label class="inline"><input type="checkbox" data-f-rec="${code}" ${cur.recorded ? "checked" : ""}> Enregistrée</label></div>`;
+      }).join("")}</div>` },
   ];
   formModal({
     title: p ? `Modifier « ${p.title} »` : "Nouvelle production", wide: true, fields, values: v,
@@ -781,8 +840,13 @@ async function productionForm(p = null) {
         $("[name=campaign_id]", el).innerHTML = `<option value="">— Aucune —</option>` + campaigns.filter((c) => c.client_id === cid).map((c) => `<option value="${c.id}" ${c.id === v.campaign_id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
       };
       $("[name=client_id]", el).onchange = sync; sync();
+      $$("[data-f-rec]", el).forEach((c) => c.addEventListener("change", () => { if (c.checked) $(`[data-f-req="${c.dataset.fRec}"]`, el).checked = true; }));
+      $$("[data-f-req]", el).forEach((c) => c.addEventListener("change", () => { if (!c.checked) $(`[data-f-rec="${c.dataset.fReq}"]`, el).checked = false; }));
     },
-    onSubmit: async (d) => { await api(p ? "PUT" : "POST", p ? `/api/productions/${p.id}` : "/api/productions", d); },
+    onSubmit: async (d, el) => {
+      d.voiceovers = LANGS.map(([lang]) => ({ lang, required: $(`[data-f-req="${lang}"]`, el).checked, recorded: $(`[data-f-rec="${lang}"]`, el).checked }));
+      await api(p ? "PUT" : "POST", p ? `/api/productions/${p.id}` : "/api/productions", d);
+    },
   });
 }
 
@@ -840,15 +904,17 @@ async function viewClientDetail(view, id) {
         <dt>Notes</dt><dd style="white-space:pre-wrap">${esc(c.notes || "—")}</dd><dt>Client depuis</dt><dd>${fmtDate(c.created_at)}</dd>
       </dl></div></div>
       <div class="panel">
-        <div class="tabs">${[["spots", `Spots (${c.spots.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["productions", `Productions (${c.productions.length})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+        <div class="tabs">${[["spots", `Spots (${c.spots.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["productions", `Productions (${c.productions.length})`], ["visits", `Prospection (${c.visits.length})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="table-wrap">${{
           spots: c.spots.length ? `<table><thead><tr><th>Support</th><th>Spot</th><th>Période</th><th>Statut</th><th>Échéance</th></tr></thead><tbody>${c.spots.map((s) => `<tr class="click" data-spot="${s.id}"><td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.campaign_name)} · ${s.duration_sec}s</div></td><td class="num small">${fmtDate(s.start_date)} → <b>${fmtDate(s.end_date)}</b></td><td>${statusBadge(s.effective_status)}</td><td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun spot</div>`,
           campaigns: c.campaigns.length ? `<table><thead><tr><th>Campagne</th><th>Période</th><th>Budget</th><th></th></tr></thead><tbody>${c.campaigns.map((k) => `<tr><td><div class="title">${esc(k.name)}</div><div class="sub">${esc(k.description)}</div></td><td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.budget != null ? Number(k.budget).toLocaleString("fr-FR") : "—"}</td><td class="actions">${can.commercial() ? `<button class="btn small" data-edit-camp="${k.id}">Modifier</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune campagne</div>`,
+          visits: c.visits.length ? `<table><thead><tr><th>Date</th><th>Commercial</th><th>Objet</th><th>Résultat</th></tr></thead><tbody>${c.visits.map((v) => `<tr class="click" data-visit="${v.id}"><td class="num">${fmtDate(v.visit_date)} ${esc(v.visit_time)}</td><td>${salesPill(v.commercial, v.commercial_color)}</td><td><div>${esc(v.objective || "—")}</div>${v.summary ? `<div class="sub">${esc(v.summary)}</div>` : ""}</td><td>${resultBadge(v)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun rendez-vous de prospection</div>`,
           productions: c.productions.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Étape</th><th>Échéance</th></tr></thead><tbody>${c.productions.map((p) => `<tr class="click" data-prod="${p.id}"><td>${mediaBadge(p.media)}</td><td class="title">${esc(p.title)}</td><td>${esc(STAGE_LABEL[p.stage])}</td><td class="num">${fmtDate(p.deadline)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`,
         }[tab]}</div>
       </div>
     </div>`;
   $$("[data-tab]", view).forEach((b) => b.onclick = () => { S.filters.clientTab = b.dataset.tab; render(); });
+  $$("[data-visit]", view).forEach((r) => r.onclick = () => openVisit(Number(r.dataset.visit)));
   bindRows(view);
   $("#c-edit") && ($("#c-edit").onclick = () => clientForm(c));
   $("#c-camp") && ($("#c-camp").onclick = () => campaignForm(null, c.id));
@@ -914,12 +980,218 @@ async function campaignForm(k = null, clientId = null) {
     onSubmit: async (d) => { await api(k ? "PUT" : "POST", k ? `/api/campaigns/${k.id}` : "/api/campaigns", d); } });
 }
 
+// ====================================================================== Impression
+function printHead(title, subtitle = "") {
+  const now = new Date();
+  return `<div class="print-head"><div><div class="ph-station">${esc(S.meta?.station_name || "")}</div><h1>${esc(title)}</h1>${subtitle ? `<div class="ph-sub">${esc(subtitle)}</div>` : ""}</div>
+    <div class="ph-meta">Imprimé le ${fmtDate(iso(now))} à ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}<br>par ${esc(S.user?.full_name || S.user?.username || "")}</div></div>`;
+}
+function printPage(name) {
+  const t = document.title;
+  document.title = name.replace(/[^\p{L}\p{N} ._-]/gu, "-"); // nom proposé pour l'export PDF
+  window.print();
+  setTimeout(() => { document.title = t; }, 500);
+}
+
+// ====================================================================== Prospection
+function salesPill(name, color) {
+  return `<span class="sales" style="--c:${esc(color || "#64748b")}"><i></i>${esc(name || "—")}</span>`;
+}
+function resultBadge(v) {
+  if (v.status === "ANNULEE") return `<span class="badge none">Annulé</span>`;
+  if (v.result) return `<span class="res res-${v.result}">${esc(RESULT_LABEL[v.result])}</span>`;
+  const past = v.visit_date < iso(new Date());
+  return past ? `<span class="badge due">Compte rendu à saisir</span>` : `<span class="badge">Prévu</span>`;
+}
+function canEditVisit(v) { return can.admin() || (can.commercial() && v.user_id === S.user.id); }
+function visitCard(v, compact = false) {
+  const st = v.status === "ANNULEE" ? "cancel" : v.result ? `r-${v.result}` : v.report_due ? "due" : "planned";
+  return `<div class="visit ${st}" style="--c:${esc(v.commercial_color)}" data-visit="${v.id}" title="${esc(v.commercial)} — ${esc(v.target)}${v.result ? " — " + RESULT_LABEL[v.result] : ""}">
+    <div class="v-top"><span class="v-time">${esc(v.visit_time || "")}</span>${compact ? "" : `<span class="v-who">${esc(v.commercial)}</span>`}</div>
+    <div class="v-target">${v.is_prospect ? "◇ " : ""}${esc(v.target)}</div>
+    ${!compact && v.summary ? `<div class="v-sum">${esc(v.summary)}</div>` : ""}
+  </div>`;
+}
+
+async function viewProspection(view) {
+  const P = S.prospection || (S.prospection = { view: "week", start: iso(new Date()), user: "", result: "" });
+  let start = parseISO(P.start), end;
+  if (P.view === "month") {
+    const first = new Date(start.getFullYear(), start.getMonth(), 1);
+    start = addDays(first, -((first.getDay() + 6) % 7));
+    const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+    end = addDays(last, 6 - ((last.getDay() + 6) % 7));
+  } else { start = addDays(start, -((start.getDay() + 6) % 7)); end = addDays(start, 6); }
+  if (P.view === "list") { const f = parseISO(P.start); start = new Date(f.getFullYear(), f.getMonth(), 1); end = new Date(f.getFullYear(), f.getMonth() + 1, 0); }
+  const q = new URLSearchParams({ start: iso(start), end: iso(end) });
+  if (P.user) q.set("user_id", P.user);
+  if (P.result) q.set("result", P.result);
+  const [data, sales] = await Promise.all([GET(`/api/prospection/visits?${q}`), GET("/api/prospection/commercials")]);
+  const today = iso(new Date());
+  const ref0 = parseISO(P.start);
+  const title = P.view === "week" ? `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}` : `${MONTHS[ref0.getMonth()]} ${ref0.getFullYear()}`;
+  const days = []; for (let d = new Date(start); d <= end; d = addDays(d, 1)) days.push(iso(d));
+  const byDay = (d, list = data.visits) => list.filter((v) => v.visit_date === d);
+  const shown = P.user ? sales.filter((u) => String(u.id) === String(P.user)) : sales.filter((u) => u.role === "commercial" || data.visits.some((v) => v.user_id === u.id));
+  const filterLabel = [P.user ? sales.find((u) => String(u.id) === String(P.user))?.full_name : "", P.result ? (RESULT_LABEL[P.result] || "Sans compte rendu") : ""].filter(Boolean).join(" · ");
+
+  let grid = "";
+  if (P.view === "week") {
+    grid = `<div class="plan-wrap"><table class="plan prosp"><thead><tr><th class="slot-col">Commercial</th>${days.map((d) => {
+      const dt = parseISO(d), we = dt.getDay() === 0 || dt.getDay() === 6;
+      return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""}">${weekday(d)}<br>${fmtDate(d).slice(0, 5)}</th>`; }).join("")}</tr></thead>
+      <tbody>${shown.map((u) => `<tr><td class="slot-col sales-row" style="--c:${esc(u.color)}"><div class="slot-name">${esc(u.full_name || u.username)}</div>
+        <div class="slot-meta">${data.visits.filter((v) => v.user_id === u.id).length} rendez-vous</div></td>
+        ${days.map((d) => `<td class="cell ${d === today ? "is-today" : ""}" ${can.commercial() && (can.admin() || u.id === S.user.id) ? `data-add="${d}" data-uid="${u.id}"` : ""}>${byDay(d).filter((v) => v.user_id === u.id).map((v) => visitCard(v, true)).join("")}</td>`).join("")}</tr>`).join("")
+        || `<tr><td colspan="8" class="empty">Aucun commercial actif — créez des comptes « Commercial / Régie » dans Utilisateurs & droits.</td></tr>`}</tbody></table></div>`;
+  } else if (P.view === "month") {
+    const weeks = []; for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
+    grid = `<table class="month-cal"><thead><tr>${["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"].map((d) => `<th>${d}</th>`).join("")}</tr></thead>
+      <tbody>${weeks.map((w) => `<tr>${w.map((d) => `<td class="${parseISO(d).getMonth() !== ref0.getMonth() ? "other" : ""} ${d === today ? "is-today" : ""}" ${can.commercial() ? `data-add="${d}"` : ""}>
+        <div class="dnum">${parseISO(d).getDate()}</div>${byDay(d).map((v) => visitCard(v, false)).join("")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  } else {
+    grid = data.visits.length ? `<table class="prosp-list"><thead><tr><th>Date</th><th>Commercial</th><th>Client / prospect</th><th>Objet</th><th>Résultat</th><th>Compte rendu</th></tr></thead><tbody>
+      ${data.visits.map((v) => `<tr class="click lr-${v.status === "ANNULEE" ? "cancel" : v.result || (v.report_due ? "due" : "")}" data-visit="${v.id}">
+        <td class="num">${weekday(v.visit_date)} ${fmtDate(v.visit_date)}<br>${esc(v.visit_time)}</td>
+        <td>${salesPill(v.commercial, v.commercial_color)}</td>
+        <td><div class="title">${esc(v.target)}</div><div class="sub">${v.is_prospect ? "Prospect" : "Client"}${v.contact_name ? " · " + esc(v.contact_name) : ""}${v.location ? " · " + esc(v.location) : ""}</div></td>
+        <td class="small">${esc(v.objective || "—")}</td><td>${resultBadge(v)}</td>
+        <td class="small">${esc(v.summary || "")}${v.next_step ? `<div class="sub">→ ${esc(v.next_step)}${v.follow_up_date ? " (" + fmtDate(v.follow_up_date) + ")" : ""}</div>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">Aucun rendez-vous sur la période</div>`;
+  }
+
+  view.innerHTML = `
+    <div class="page-head"><h1>Planning de prospection</h1><div class="spacer"></div>
+      <button class="btn no-print" id="v-print">🖨 Imprimer</button>
+      ${can.commercial() ? `<button class="btn primary" id="new-visit">+ Nouveau rendez-vous</button>` : ""}</div>
+    ${printHead("Planning de prospection commerciale", title + (filterLabel ? " · " + filterLabel : ""))}
+    <div class="toolbar">
+      <div class="seg" id="v-view">${[["week", "Semaine"], ["month", "Mois"], ["list", "Liste détaillée"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <button class="btn" id="v-prev">◀</button><button class="btn" id="v-today">Aujourd'hui</button><button class="btn" id="v-next">▶</button>
+      <b style="font-size:15px">${esc(title)}</b><div class="spacer"></div>
+      <select id="v-user"><option value="">Tous les commerciaux</option>${sales.map((u) => `<option value="${u.id}" ${String(P.user) === String(u.id) ? "selected" : ""}>${esc(u.full_name || u.username)}</option>`).join("")}</select>
+      <select id="v-result"><option value="">Tous les résultats</option>${Object.entries(RESULT_LABEL).map(([k, l]) => `<option value="${k}" ${P.result === k ? "selected" : ""}>${l}</option>`).join("")}<option value="AUCUN" ${P.result === "AUCUN" ? "selected" : ""}>Sans compte rendu</option></select>
+    </div>
+    <div class="legend-bar">
+      <div class="lg-group"><span class="lg-title">Commerciaux</span>${(P.user ? shown : sales.filter((u) => u.role === "commercial" || data.visits.some((v) => v.user_id === u.id))).map((u) => salesPill(u.full_name || u.username, u.color)).join("")}</div>
+      <div class="lg-group"><span class="lg-title">Résultats</span><span class="res res-BON">Bon résultat</span><span class="res res-PROMESSE">Promesse sans engagement</span><span class="res res-MAUVAIS">Mauvais résultat</span><span class="badge due">Compte rendu à saisir</span><span class="badge">Prévu</span></div>
+      ${can.commercial() ? `<div class="lg-hint no-print">Astuce : double-cliquez sur une case du planning pour y ajouter un rendez-vous.</div>` : ""}
+    </div>
+    <div class="panel">${grid}</div>
+    <div class="panel stats-panel"><div class="panel-head"><h2>Bilan de la période par commercial</h2></div>
+      ${data.stats.length ? `<table><thead><tr><th>Commercial</th><th>Rendez-vous</th><th>Réalisés</th><th class="c-BON">Bons</th><th class="c-PROMESSE">Promesses</th><th class="c-MAUVAIS">Mauvais</th><th>Taux de succès</th><th>Comptes rendus à saisir</th></tr></thead><tbody>
+        ${data.stats.map((st) => `<tr><td>${salesPill(st.commercial, st.color)}</td><td class="num">${st.total}</td><td class="num">${st.realisees}</td>
+          <td class="num c-BON">${st.BON}</td><td class="num c-PROMESSE">${st.PROMESSE}</td><td class="num c-MAUVAIS">${st.MAUVAIS}</td>
+          <td class="num">${st.realisees ? Math.round(st.BON / st.realisees * 100) + " %" : "—"}</td>
+          <td>${st.a_completer ? `<span class="badge due">${st.a_completer}</span>` : "0"}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun rendez-vous sur la période</div>`}
+    </div>`;
+
+  const shift = (dir) => { const s = parseISO(P.start); P.start = iso(P.view === "week" ? addDays(s, 7 * dir) : new Date(s.getFullYear(), s.getMonth() + dir, 1)); render(); };
+  $$("#v-view button").forEach((b) => b.onclick = () => { P.view = b.dataset.v; render(); });
+  $("#v-prev").onclick = () => shift(-1);
+  $("#v-next").onclick = () => shift(1);
+  $("#v-today").onclick = () => { P.start = iso(new Date()); render(); };
+  $("#v-user").onchange = (e) => { P.user = e.target.value; render(); };
+  $("#v-result").onchange = (e) => { P.result = e.target.value; render(); };
+  $("#v-print").onclick = () => printPage(`Prospection ${iso(start)}`);
+  $("#new-visit") && ($("#new-visit").onclick = () => visitForm());
+  $$("[data-visit]", view).forEach((el) => el.onclick = (e) => { e.stopPropagation(); openVisit(Number(el.dataset.visit)); });
+  $$("[data-add]", view).forEach((el) => el.ondblclick = () => visitForm(null, { visit_date: el.dataset.add, user_id: el.dataset.uid ? Number(el.dataset.uid) : undefined }));
+}
+
+async function openVisit(id) {
+  const v = await GET(`/api/prospection/visits/${id}`);
+  const edit = canEditVisit(v);
+  const btns = [];
+  if (edit) {
+    btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
+      if (!(await confirmBox(`Supprimer le rendez-vous avec « ${v.target} » ?`, "Supprimer"))) return false;
+      await api("DELETE", `/api/prospection/visits/${id}`); toast("Rendez-vous supprimé", "ok"); } });
+    if (v.is_prospect) btns.push({ label: "Créer la fiche client", left: true, action: async () => {
+      await api("POST", `/api/prospection/visits/${id}/create-client`); toast(`Client « ${v.prospect_name} » créé`, "ok"); } });
+    btns.push({ label: "Modifier", action: () => { visitForm(v); } });
+    btns.push({ label: v.result ? "Modifier le compte rendu" : "Saisir le compte rendu", cls: "primary", action: () => { reportForm(v); } });
+  } else btns.push({ label: "Fermer" });
+  modal({
+    title: `${v.target} — ${weekday(v.visit_date)} ${fmtDate(v.visit_date)} ${v.visit_time}`, wide: true, buttons: btns,
+    body: `<div class="visit-banner ${v.result ? "r-" + v.result : v.status === "ANNULEE" ? "cancel" : v.report_due ? "due" : "planned"}">${resultBadge(v)} ${salesPill(v.commercial, v.commercial_color)}</div>
+      <div class="detail-grid" style="grid-template-columns:1fr 1fr">
+        <dl class="props">
+          <dt>${v.is_prospect ? "Prospect" : "Client"}</dt><dd>${v.is_prospect ? esc(v.target) : `<a href="#/clients/${v.client_id}" data-close-link>${esc(v.target)}</a>`}</dd>
+          <dt>Contact</dt><dd>${esc(v.contact_name || "—")}${v.phone ? ` · ${esc(v.phone)}` : ""}</dd>
+          <dt>Lieu</dt><dd>${esc(v.location || "—")}</dd>
+          <dt>Statut</dt><dd>${esc(VISIT_STATUS[v.status])}</dd>
+          <dt>Objet</dt><dd style="white-space:pre-wrap">${esc(v.objective || "—")}</dd>
+        </dl>
+        <div><h3>Compte rendu</h3><p style="white-space:pre-wrap;margin-top:0">${esc(v.summary || (v.report_due ? "À saisir par le commercial." : "Pas encore de compte rendu."))}</p>
+          ${v.next_step ? `<h3>Suite à donner</h3><p style="margin-top:0">${esc(v.next_step)}${v.follow_up_date ? ` — relance le <b>${fmtDate(v.follow_up_date)}</b>` : ""}</p>` : ""}</div>
+      </div>`,
+    onMount: (el, close) => $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close)),
+  });
+}
+
+async function visitForm(v = null, preset = {}) {
+  const [clients, sales] = await Promise.all([ref("clients", true), GET("/api/prospection/commercials")]);
+  const d = v || { visit_date: iso(new Date()), status: "PREVUE", ...preset };
+  if (!d.user_id) d.user_id = S.user.id;
+  const fields = [
+    ...(can.admin() ? [{ name: "user_id", label: "Commercial *", type: "select", num: true, full: true, options: sales.map((u) => [u.id, u.full_name || u.username]) }] : []),
+    { name: "client_id", label: "Client existant", type: "select", num: true, full: true, options: [["", "— Nouveau prospect (saisir le nom ci-dessous) —"], ...clients.map((c) => [c.id, c.name])] },
+    { name: "prospect_name", label: "Nom du prospect (entreprise)", full: true, placeholder: "ex. Hôtel, banque, commerce…" },
+    { name: "contact_name", label: "Personne rencontrée" }, { name: "phone", label: "Téléphone" },
+    { name: "visit_date", label: "Date du rendez-vous *", type: "date", required: true }, { name: "visit_time", label: "Heure", type: "time" },
+    { name: "location", label: "Lieu", full: true },
+    { name: "objective", label: "Objet de la visite", type: "textarea", full: true },
+    ...(v ? [{ name: "status", label: "Statut", type: "select", options: [["PREVUE", "Prévue"], ["ANNULEE", "Annulée"], ...(v.result ? [["REALISEE", "Réalisée"]] : [])] }] : []),
+  ];
+  formModal({
+    title: v ? `Modifier le rendez-vous « ${v.target} »` : "Nouveau rendez-vous de prospection", wide: true, fields, values: d,
+    onMount: (el) => {
+      const sync = () => { $("[name=prospect_name]", el).closest("label").style.display = $("[name=client_id]", el).value ? "none" : ""; };
+      $("[name=client_id]", el).onchange = sync; sync();
+    },
+    onSubmit: async (data) => {
+      if (!data.client_id && !data.prospect_name) throw new Error("Choisissez un client ou saisissez le nom du prospect");
+      if (v && !data.status) data.status = v.status;
+      await api(v ? "PUT" : "POST", v ? `/api/prospection/visits/${v.id}` : "/api/prospection/visits", data);
+    },
+  });
+}
+
+function reportForm(v) {
+  let result = v.result || "";
+  const m = modal({
+    title: `Compte rendu — ${v.target}`, wide: true,
+    body: `<label>Résultat de la réunion *</label>
+      <div class="result-pick">${Object.entries(RESULT_LABEL).map(([k, l]) => `<button type="button" class="rp rp-${k} ${result === k ? "on" : ""}" data-r="${k}"><span class="dot"></span>${l}</button>`).join("")}</div>
+      <div class="form-grid" style="margin-top:14px">
+        <label class="full">Résumé de la réunion *<textarea name="summary" style="min-height:120px" placeholder="Ce qui a été dit, besoins du client, budget, objections…">${esc(v.summary || "")}</textarea></label>
+        <label class="full">Suite à donner<input name="next_step" value="${esc(v.next_step || "")}" placeholder="ex. envoyer un devis, rappeler après validation du budget…"></label>
+        <label>Date de relance<input name="follow_up_date" type="date" value="${esc(v.follow_up_date || "")}"></label>
+        <label class="inline" style="align-self:end"><input type="checkbox" name="plan_next" checked> Ajouter la relance au planning</label>
+      </div><div class="form-error" style="margin-top:12px"></div>`,
+    buttons: [{ label: "Annuler" }, { label: "Enregistrer le compte rendu", cls: "primary", action: async (el) => {
+      if (!result) throw new Error("Choisissez le résultat : bon, promesse sans engagement ou mauvais");
+      const summary = $("[name=summary]", el).value.trim();
+      if (summary.length < 3) throw new Error("Le résumé de la réunion est obligatoire");
+      const follow = $("[name=follow_up_date]", el).value || null;
+      await api("POST", `/api/prospection/visits/${v.id}/report`, { result, summary, next_step: $("[name=next_step]", el).value.trim(), follow_up_date: follow });
+      if (follow && $("[name=plan_next]", el).checked && follow !== v.follow_up_date) {
+        await api("POST", "/api/prospection/visits", { user_id: v.user_id, client_id: v.client_id, prospect_name: v.prospect_name, contact_name: v.contact_name, phone: v.phone,
+          visit_date: follow, location: v.location, objective: `Relance : ${$("[name=next_step]", el).value.trim() || v.objective || ""}`.trim() });
+      }
+      toast(`Compte rendu enregistré : ${RESULT_LABEL[result]}`, "ok");
+    } }],
+  });
+  $$("[data-r]", m.el).forEach((b) => b.onclick = () => { result = b.dataset.r; $$("[data-r]", m.el).forEach((x) => x.classList.toggle("on", x === b)); });
+}
+
 // ====================================================================== Administration
 async function viewUsers(view) {
   const users = await GET("/api/users");
   view.innerHTML = `<div class="page-head"><h1>Utilisateurs & droits</h1><div class="spacer"></div><button class="btn primary" id="new-user">+ Nouvel utilisateur</button></div>
     <div class="panel table-wrap"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>État</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
-    ${users.map((u) => `<tr><td class="num">${esc(u.username)}</td><td>${esc(u.full_name)}</td><td><span class="badge">${esc(S.meta.roles[u.role])}</span></td>
+    ${users.map((u) => `<tr><td class="num">${esc(u.username)}</td><td>${salesPill(u.full_name || u.username, u.color)}</td><td><span class="badge">${esc(S.meta.roles[u.role])}</span></td>
       <td>${u.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`} ${u.must_change_password ? `<span class="badge warning">Mot de passe à changer</span>` : ""}</td>
       <td class="small">${fmtDateTime(u.last_login)}</td><td class="actions"><button class="btn small" data-edit="${u.id}">Modifier</button></td></tr>`).join("")}</tbody></table></div>
     <div class="panel"><div class="panel-body small muted">
@@ -930,10 +1202,11 @@ async function viewUsers(view) {
       { name: "username", label: "Identifiant *", required: true }, { name: "full_name", label: "Nom complet" },
       { name: "role", label: "Rôle *", type: "select", options: Object.entries(S.meta.roles) },
       { name: "password", label: u ? "Nouveau mot de passe (laisser vide pour ne pas changer)" : "Mot de passe initial * (6 car. min.)", type: "password", nullable: true },
+      { name: "color", label: "Couleur (planning de prospection)", type: "color" },
       { name: "active", label: "Compte actif", type: "checkbox", full: true },
     ];
     formModal({ title: u ? `Modifier ${u.username}` : "Nouvel utilisateur", fields, values: u ? { ...u, active: !!u.active } : { role: "commercial", active: true },
-      onSubmit: async (d) => { if (!d.password) d.password = null; await api(u ? "PUT" : "POST", u ? `/api/users/${u.id}` : "/api/users", d); } });
+      onSubmit: async (d) => { if (!d.password) d.password = null; if (!u && d.color === "#000000") d.color = null; await api(u ? "PUT" : "POST", u ? `/api/users/${u.id}` : "/api/users", d); } });
   };
   $("#new-user").onclick = () => form();
   $$("[data-edit]", view).forEach((b) => b.onclick = () => form(users.find((u) => u.id === Number(b.dataset.edit))));
@@ -1010,6 +1283,12 @@ async function viewAudit(view) {
 // ====================================================================== Démarrage
 document.addEventListener("DOMContentLoaded", () => {
   setupSearch();
+  // Échap ferme la fenêtre ouverte au premier plan, où que soit le curseur
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const top = $("#modal-root").lastElementChild;
+    if (top) { e.preventDefault(); $("[data-close]", top).click(); }
+  });
   $("#user-btn").onclick = (e) => { e.stopPropagation(); $("#user-dropdown").classList.toggle("hidden"); };
   document.addEventListener("click", () => $("#user-dropdown").classList.add("hidden"));
   $("#user-dropdown").onclick = (e) => {
