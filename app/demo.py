@@ -17,11 +17,14 @@ def seed_demo() -> bool:
         def d(n: int) -> str:
             return (t + timedelta(days=n)).isoformat()
 
-        users = [("regie", "Sarah Commerciale", "commercial"), ("prod", "Karim Monteur", "production"),
+        users = [("regie", "Sarah Commerciale", "commercial"), ("ahmed", "Ahmed Daoud", "commercial"),
+                 ("fatouma", "Fatouma Ibrahim", "commercial"), ("prod", "Karim Monteur", "production"),
                  ("direction", "Directeur Général", "lecture")]
+        used = {r[0] for r in conn.execute("SELECT color FROM users")}
         for u, n, r in users:
-            conn.execute("INSERT OR IGNORE INTO users(username, full_name, password_hash, role) VALUES (?,?,?,?)",
-                         (u, n, hash_password("demo123"), r))
+            conn.execute("INSERT OR IGNORE INTO users(username, full_name, password_hash, role, color) VALUES (?,?,?,?,?)",
+                         (u, n, hash_password("demo123"), r, db.next_color(used)))
+        uid = {r["username"]: r["id"] for r in conn.execute("SELECT id, username FROM users")}
 
         clients = [
             ("Banque Horizon", "M. Ali Hassan", "contact@horizon.dj", "+253 21 00 00 01", "Banque / Finance"),
@@ -91,5 +94,39 @@ def seed_demo() -> bool:
             for name, n in s[10]:
                 conn.execute("INSERT INTO placements(spot_id, slot_id, passages_per_day) VALUES (?,?,?)",
                              (cur.lastrowid, slot[name], n))
+        # Planning de prospection : rendez-vous passés (avec compte rendu) et à venir
+        visits = [
+            ("regie", cids[0], "", d(-6), "10:00", "Siège Banque Horizon", "Renouvellement campagne habitat",
+             "BON", "Accord pour 4 semaines supplémentaires en TV, bon de commande attendu.", "Envoyer le devis"),
+            ("regie", None, "Hôtel Kempinski", d(-4), "15:30", "Hôtel, salle de réunion", "Présentation offre radio",
+             "PROMESSE", "Intéressés par la matinale, réponse après validation du budget 2027.", "Relancer dans 15 jours"),
+            ("ahmed", cids[3], "", d(-3), "09:00", "Usine Eau Pure", "Campagne été 2027",
+             "MAUVAIS", "Budget publicitaire gelé pour le premier semestre.", "Reprendre contact en mai"),
+            ("ahmed", None, "Auto Plus Djibouti", d(-1), "11:00", "Concession", "Lancement nouveau modèle",
+             None, "", ""),
+            ("fatouma", cids[1], "", d(-2), "14:00", "TeleMobile, direction marketing", "Offre 5G fin d'année",
+             "BON", "Prolongation de la campagne 5G validée, + spots radio.", "Créer les spots"),
+            ("regie", None, "Pharmacie Centrale", d(0), "10:30", "Plateau du Serpent", "Première prise de contact",
+             None, "", ""),
+            ("ahmed", cids[2], "", d(1), "16:00", "SuperMarché Plus", "Promotions de janvier", None, "", ""),
+            ("fatouma", None, "Air Djibouti", d(2), "09:30", "Aéroport", "Campagne nouvelles lignes", None, "", ""),
+            ("regie", cids[4], "", d(3), "11:00", "Ministère", "Campagne de sensibilisation", None, "", ""),
+            ("fatouma", None, "École Les Étoiles", d(5), "15:00", "Haramous", "Inscriptions rentrée", None, "", ""),
+        ]
+        for who, client, prospect, day, hour, place, obj, res, summary, nxt in visits:
+            conn.execute(
+                "INSERT INTO prospect_visits(user_id, client_id, prospect_name, visit_date, visit_time, location,"
+                " objective, status, result, summary, next_step) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (uid[who], client, prospect, day, hour, place, obj, "REALISEE" if res else "PREVUE", res, summary, nxt))
+
+        # Voix off prévues / enregistrées sur quelques productions
+        vo = [(pids[0], "FR", 1, 1), (pids[0], "AR", 1, 1), (pids[0], "SO", 1, 1), (pids[0], "AF", 1, 1),
+              (pids[2], "FR", 1, 1), (pids[2], "SO", 1, 0), (pids[2], "AF", 1, 0),
+              (pids[3], "FR", 1, 0), (pids[3], "AR", 1, 0), (pids[3], "SO", 1, 0), (pids[3], "AF", 1, 0),
+              (pids[3], "EN", 1, 0)]
+        for pid, lang, req, rec in vo:
+            conn.execute("INSERT INTO production_voiceovers(production_id, lang, required, recorded, recorded_at,"
+                         " recorded_by) VALUES (?,?,?,?,?,?)",
+                         (pid, lang, req, rec, (t.isoformat() + " 10:00:00") if rec else None, "Studio A" if rec else ""))
         conn.commit()
     return True

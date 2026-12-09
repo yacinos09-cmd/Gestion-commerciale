@@ -64,7 +64,8 @@ def change_password(data: PasswordChangeIn, user: dict = Depends(current_user),
 
 
 def _public_user(u: dict[str, Any]) -> dict[str, Any]:
-    return {k: u.get(k) for k in ("id", "username", "full_name", "role", "active", "must_change_password", "last_login")}
+    return {k: u.get(k) for k in ("id", "username", "full_name", "role", "active", "must_change_password",
+                                  "last_login", "color")}
 
 
 # ------------------------------------------------------------------ Métadonnées
@@ -79,6 +80,8 @@ def meta(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)
         "stages": [{"code": s, "label": config.STAGE_LABELS[s]} for s in config.STAGES],
         "spot_statuses": config.SPOT_STATUS_LABELS,
         "slot_categories": config.SLOT_CATEGORY_LABELS,
+        "visit_results": config.VISIT_RESULT_LABELS,
+        "voice_langs": config.VOICE_LANG_LABELS,
         "online": hub.online(),
     }
 
@@ -96,10 +99,11 @@ def create_user(data: UserIn, user: dict = Depends(ADMIN), conn: sqlite3.Connect
         raise HTTPException(422, "Mot de passe requis (6 caractères minimum)")
     if one(conn, "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (data.username,)):
         raise HTTPException(409, "Cet identifiant existe déjà")
+    color = data.color or db.next_color({r[0] for r in conn.execute("SELECT color FROM users")})
     cur = conn.execute(
-        "INSERT INTO users(username, full_name, password_hash, role, active, must_change_password)"
-        " VALUES (?,?,?,?,?,1)",
-        (data.username, data.full_name, hash_password(data.password), data.role, int(data.active)),
+        "INSERT INTO users(username, full_name, password_hash, role, active, must_change_password, color)"
+        " VALUES (?,?,?,?,?,1,?)",
+        (data.username, data.full_name, hash_password(data.password), data.role, int(data.active), color),
     )
     audit(conn, user, "création", "utilisateur", cur.lastrowid, f"{data.username} ({data.role})")
     conn.commit()
@@ -120,8 +124,8 @@ def update_user(user_id: int, data: UserIn, user: dict = Depends(ADMIN),
         n = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id != ?", (user_id,)).fetchone()[0]
         if n == 0:
             raise HTTPException(400, "Impossible : il doit rester au moins un administrateur actif")
-    conn.execute("UPDATE users SET username=?, full_name=?, role=?, active=? WHERE id=?",
-                 (data.username, data.full_name, data.role, int(data.active), user_id))
+    conn.execute("UPDATE users SET username=?, full_name=?, role=?, active=?, color=? WHERE id=?",
+                 (data.username, data.full_name, data.role, int(data.active), data.color or existing["color"], user_id))
     if data.password:
         conn.execute("UPDATE users SET password_hash=?, must_change_password=1 WHERE id=?",
                      (hash_password(data.password), user_id))
