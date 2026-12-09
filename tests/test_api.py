@@ -154,3 +154,77 @@ def test_backup(client, admin):
     name = r.json()["name"]
     assert client.get(f"/api/backups/{name}", headers=admin).status_code == 200
     assert client.get("/api/backups/..%2Fregie.db", headers=admin).status_code == 404
+
+
+def test_user_colors_distinct(client, admin):
+    users = client.get("/api/users", headers=admin).json()
+    colors = [u["color"] for u in users]
+    assert all(colors) and len(set(colors)) == len(colors)
+    for forbidden in ("#16a34a", "#dc2626", "#ea580c"):  # couleurs réservées aux résultats
+        assert forbidden not in colors
+
+
+def test_prospection_flow(client, admin):
+    client.post("/api/users", headers=admin,
+                json={"username": "vend1", "full_name": "Vendeur Un", "role": "commercial", "password": "secret1"})
+    client.post("/api/users", headers=admin,
+                json={"username": "vend2", "full_name": "Vendeur Deux", "role": "commercial", "password": "secret1"})
+    v1, v2 = login(client, "vend1", "secret1"), login(client, "vend2", "secret1")
+    lect = login(client, "dir1", "secret1")
+
+    # nom du prospect obligatoire si aucun client
+    assert client.post("/api/prospection/visits", headers=v1, json={"visit_date": d(1)}).status_code == 422
+    r = client.post("/api/prospection/visits", headers=v1,
+                    json={"prospect_name": "Garage Central", "visit_date": d(-1), "visit_time": "10:00"})
+    assert r.status_code == 201, r.text
+    visit = r.json()
+    assert visit["commercial"] == "Vendeur Un" and visit["commercial_color"]
+    assert visit["report_due"] is True  # date passée sans compte rendu
+
+    # un autre commercial ou la direction ne peuvent pas modifier
+    rep = {"result": "PROMESSE", "summary": "Intéressé, rappelle après budget"}
+    assert client.post(f"/api/prospection/visits/{visit['id']}/report", headers=v2, json=rep).status_code == 403
+    assert client.post(f"/api/prospection/visits/{visit['id']}/report", headers=lect, json=rep).status_code == 403
+    r = client.post(f"/api/prospection/visits/{visit['id']}/report", headers=v1, json=rep)
+    assert r.status_code == 200 and r.json()["status"] == "REALISEE" and r.json()["result"] == "PROMESSE"
+
+    lst = client.get(f"/api/prospection/visits?start={d(-7)}&end={d(7)}", headers=lect).json()
+    st = next(s for s in lst["stats"] if s["commercial"] == "Vendeur Un")
+    assert st["PROMESSE"] == 1 and st["realisees"] == 1
+
+    # conversion du prospect en client
+    r = client.post(f"/api/prospection/visits/{visit['id']}/create-client", headers=v1)
+    assert r.status_code == 200 and r.json()["client_name"] == "Garage Central"
+    cl = client.get(f"/api/clients/{r.json()['client_id']}", headers=admin).json()
+    assert len(cl["visits"]) == 1
+
+    # l'administrateur peut planifier pour un commercial
+    me2 = client.get("/api/auth/me", headers=v2).json()
+    r = client.post("/api/prospection/visits", headers=admin,
+                    json={"user_id": me2["id"], "client_id": cl["id"], "visit_date": d(2)})
+    assert r.json()["user_id"] == me2["id"]
+    assert client.get("/api/prospection/commercials", headers=lect).status_code == 200
+
+
+def test_voiceovers(client, admin):
+    cl = client.post("/api/clients", headers=admin, json={"name": "VO client"}).json()
+    p = client.post("/api/productions", headers=admin, json={
+        "client_id": cl["id"], "title": "Spot 5 langues", "media": "TV",
+        "voiceovers": [{"lang": "AF", "required": True}, {"lang": "FR", "required": True},
+                       {"lang": "SO", "required": True}]}).json()
+    assert [v["lang"] for v in p["voiceovers"]] == ["AF", "FR", "AR", "SO", "EN"]
+    assert p["vo_missing"] == ["Afar", "Français", "Somali"]
+
+    prod = login(client, "prod1", "secret1")
+    r = client.put(f"/api/productions/{p['id']}/voiceovers", headers=prod,
+                   json={"items": [{"lang": "FR", "recorded": True}, {"lang": "AR", "recorded": True}]})
+    body = r.json()
+    assert r.status_code == 200
+    assert body["vo_missing"] == ["Afar", "Somali"]
+    fr = next(v for v in body["voiceovers"] if v["lang"] == "FR")
+    assert fr["recorded"] and fr["recorded_at"] and fr["recorded_by"] == "prod1"
+    assert any("voix off" in h["comment"].lower() for h in body["history"])
+
+    lect = login(client, "dir1", "secret1")
+    assert client.put(f"/api/productions/{p['id']}/voiceovers", headers=lect,
+                      json={"items": [{"lang": "EN", "recorded": True}]}).status_code == 403

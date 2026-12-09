@@ -41,12 +41,14 @@ users ──< audit_log
 clients ──< campaigns ──< spots >── productions
 clients ──< productions ──< production_history
 spots ──< placements >── slots
+productions ──< production_voiceovers   (une ligne par langue)
+users (commercial) ──< prospect_visits >── clients (facultatif : prospect)
 settings (clé/valeur)
 ```
 
 | Table | Champs clés |
 |---|---|
-| `users` | id, username (unique), full_name, password_hash, role (`admin`, `commercial`, `production`, `lecture`), active, must_change_password |
+| `users` | id, username (unique), full_name, password_hash, role (`admin`, `commercial`, `production`, `lecture`), active, must_change_password, color (couleur du commercial) |
 | `sessions` | token_hash (PK), user_id → users, created_at, expires_at |
 | `clients` | id, name, contact_name, email, phone, sector, address, notes, archived |
 | `campaigns` | id, client_id → clients, name, description, start_date, end_date, budget, archived |
@@ -55,6 +57,8 @@ settings (clé/valeur)
 | `slots` (créneaux / écrans) | id, media, category (`AVANT_JT`, `APRES_JT`, `PROGRAMME`, `RADIO`), name, start_time, end_time, capacity_sec, active, sort_order |
 | `spots` | id, campaign_id → campaigns, production_id → productions (facultatif), media, reference, title, duration_sec, status (`EN_PRODUCTION`, `VALIDE`, `EN_COURS`, `TERMINE`), start_date, end_date, active_days (7 caractères, lundi→dimanche, ex. `1111100`), notes, archived |
 | `placements` | id, spot_id → spots, slot_id → slots, passages_per_day — **unique (spot, créneau)** |
+| `production_voiceovers` | production_id, lang (`AF` afar, `FR`, `AR`, `SO` somali, `EN`), required, recorded, recorded_at, recorded_by |
+| `prospect_visits` | id, user_id → users (commercial), client_id → clients ou prospect_name, contact_name, phone, visit_date, visit_time, location, objective, status (`PREVUE`, `REALISEE`, `ANNULEE`), result (`BON`, `PROMESSE`, `MAUVAIS`), summary, next_step, follow_up_date |
 | `audit_log` | id, user_id, action, entity, entity_id, details, created_at |
 | `settings` | key, value (nom de la station, seuils d'alerte) |
 
@@ -63,6 +67,8 @@ settings (clé/valeur)
 - *Statut effectif d'un spot* : `TERMINE` si la date de fin est passée ; `EN_COURS` si validé et dans sa période ; sinon le statut saisi.
 - *Alerte de sortie d'antenne* : `expire`, `aujourd'hui`, `≤ 3 j`, `≤ 7 j`, `ok` selon `end_date − aujourd'hui`.
 - *Retard de production* : échéance dépassée et étape ≠ `PRET`, ou échéance ≤ 3 jours.
+- *Voix off* : une production en « Prêt antenne » avec des voix off prévues mais non enregistrées déclenche une confirmation.
+- *Prospection* : un rendez-vous passé sans compte rendu apparaît « Compte rendu à saisir » ; seul le commercial concerné (ou un administrateur) peut le compléter.
 - *Contrôles du planning* : période invalide (fin < début), spot programmé mais non validé, production liée pas prête à antenne, support du spot ≠ support du créneau, dépassement de la capacité d'un écran (secondes cumulées par jour).
 
 ## 3. Rôles et droits (RBAC)
@@ -73,13 +79,17 @@ settings (clé/valeur)
 | Clients, campagnes, spots, programmation | ✔ | ✔ | – | – |
 | Créer une fiche de production | ✔ | ✔ | ✔ | – |
 | Avancer les étapes, brief, livrables | ✔ | ✔ | ✔ | – |
+| Cocher les voix off enregistrées | ✔ | ✔ | ✔ | – |
+| Planifier ses rendez-vous de prospection et saisir ses comptes rendus | ✔ (pour tous) | ✔ (les siens) | – | – |
+| Consulter le planning de prospection | ✔ | ✔ | ✔ | ✔ |
 | Archiver / supprimer | ✔ | – | – | – |
 | Utilisateurs, créneaux, paramètres, sauvegardes, journal | ✔ | – | – | – |
 
 ## 4. Plan d'action
 
 1. **MVP (cette version)** — authentification et rôles, clients, campagnes, spots TV/Radio, créneaux (Avant JT, Après JT, Dans les programmes, tranches radio), productions avec étapes, tableau de bord avec alertes, planning jour/semaine/mois, détection des incohérences, temps réel, sauvegardes automatiques, exécutables Windows/macOS.
-2. **V1.1** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-3. **V1.2** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-4. **V1.3** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-5. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+2. **V1.1 (livrée)** — planning de prospection avec comptes rendus et code couleur, couleur par commercial, suivi des voix off en 5 langues, impression des plannings.
+3. **V1.2** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+4. **V1.3** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+5. **V1.4** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+6. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.

@@ -8,7 +8,9 @@ Logiciel de **gestion de production audiovisuelle et de programmation publicitai
 - **Planning prévisionnel** jour / semaine / mois, par créneau : *Avant les Journaux*, *Après les Journaux*, *Dans les programmes* (TV) et tranches radio. Calcul de la saturation de chaque écran (secondes programmées / capacité).
 - **Contrôles automatiques** : période invalide, spot programmé mais non validé, production liée pas prête à antenne, créneau incompatible avec le support, écran saturé, dates hors campagne.
 - **Clients, campagnes, spots** : fiche client avec historique, spots TV/Radio (durée, référence, période, jours actifs, rotation par créneau, statut, lien avec la fiche de production).
-- **Productions** : tableau Kanban par étape, brief, livrables, responsable, échéance, historique des étapes.
+- **Productions** : tableau Kanban par étape, brief, livrables, responsable, échéance, historique des étapes, et **suivi des voix off** par langue (afar, français, arabe, somali, anglais) avec cases à cocher « prévue » / « enregistrée ».
+- **Planning de prospection** : chaque commercial planifie ses rendez-vous (client existant ou nouveau prospect, date, heure, lieu, objet), puis saisit le **compte rendu** après la réunion avec un résultat en couleur : 🟢 bon résultat, 🟠 promesse sans engagement, 🔴 mauvais résultat. Chaque commercial a sa propre couleur. Vues semaine, mois et liste détaillée, bilan par commercial, relance ajoutée automatiquement au planning, transformation d'un prospect en fiche client.
+- **Impression** des plannings (diffusion et prospection) en A4 paysage, avec en-tête, période et couleurs ; « Enregistrer en PDF » depuis la fenêtre d'impression.
 - **Rôles** : Administrateur, Commercial / Régie, Production, Lecture seule / Direction — contrôlés par le serveur.
 - **Administration** : utilisateurs, créneaux et capacités, seuils d'alerte, journal d'activité, sauvegardes automatiques et manuelles.
 - **Recherche instantanée** (touche `/`) dans toute l'application.
@@ -41,7 +43,7 @@ python -m venv .venv
 La fenêtre du serveur affiche l'adresse à utiliser, par exemple `http://192.168.1.20:8000`. Ouvrez-la dans le navigateur des autres postes.
 
 - **Identifiant initial** : `admin` / `admin` (changement de mot de passe demandé à la première connexion).
-- Avec `--demo` : comptes `regie`, `prod`, `direction` (mot de passe `demo123`).
+- Avec `--demo` : comptes `regie`, `ahmed`, `fatouma` (commerciaux), `prod`, `direction` (mot de passe `demo123`).
 - **Pare-feu Windows** : acceptez la demande au premier lancement (réseaux privés), ou exécutez `tools/ouvrir-pare-feu-windows.bat` en administrateur.
 - **macOS** : acceptez « Autoriser les connexions entrantes » si le système le demande.
 - Conseil : attribuez une **adresse IP fixe** au poste serveur (réservation DHCP dans la box/le routeur) pour que l'adresse ne change pas.
@@ -78,7 +80,8 @@ app/
   security.py         mots de passe PBKDF2, sessions, rôles, audit
   logic.py            statuts, alertes, planning, contrôles de cohérence
   routes_admin.py     authentification, utilisateurs, créneaux, paramètres
-  routes_business.py  clients, campagnes, productions, spots, planning, tableau de bord
+  routes_business.py  clients, campagnes, productions, voix off, spots, planning, tableau de bord
+  routes_prospection.py  planning de prospection et comptes rendus
   realtime.py         diffusion temps réel (WebSocket)
   static/             interface web (HTML/CSS/JS, sans dépendance externe)
 run.py                point d'entrée du serveur
