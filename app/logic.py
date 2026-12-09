@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from . import config
@@ -152,6 +152,54 @@ def production_alert(p: dict[str, Any], days: int = 3, ref: date | None = None) 
     if d <= days:
         return {"progress": progress, "level": "soon", "label": f"Échéance dans {d} j", "days_left": d}
     return {"progress": progress, "level": "ok", "label": f"{d} j avant échéance", "days_left": d}
+
+
+def voiceovers_for(conn: sqlite3.Connection, prod_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """Voix off par production : toujours les 5 langues, dans l'ordre Afar, Français, Arabe, Somali, Anglais."""
+    found: dict[tuple[int, str], dict[str, Any]] = {}
+    if prod_ids:
+        q = ",".join("?" * len(prod_ids))
+        for r in conn.execute(f"SELECT * FROM production_voiceovers WHERE production_id IN ({q})", prod_ids):
+            found[(r["production_id"], r["lang"])] = dict(r)
+    out: dict[int, list[dict[str, Any]]] = {}
+    for pid in prod_ids:
+        out[pid] = [
+            {"lang": lang, "label": config.VOICE_LANG_LABELS[lang],
+             "required": bool(found.get((pid, lang), {}).get("required")),
+             "recorded": bool(found.get((pid, lang), {}).get("recorded")),
+             "recorded_at": found.get((pid, lang), {}).get("recorded_at"),
+             "recorded_by": found.get((pid, lang), {}).get("recorded_by", "")}
+            for lang in config.VOICE_LANGS
+        ]
+    return out
+
+
+def save_voiceovers(conn: sqlite3.Connection, prod_id: int, items: list[Any], by: str) -> list[str]:
+    """Enregistre l'état des voix off ; renvoie la liste des changements (pour l'historique)."""
+    current = {v["lang"]: v for v in voiceovers_for(conn, [prod_id])[prod_id]}
+    changes: list[str] = []
+    for it in items:
+        required = bool(it.required or it.recorded)
+        recorded = bool(it.recorded)
+        old = current[it.lang]
+        if old["required"] == required and old["recorded"] == recorded:
+            continue
+        recorded_at = old["recorded_at"] if (recorded and old["recorded"]) else (
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S") if recorded else None)
+        conn.execute(
+            "INSERT INTO production_voiceovers(production_id, lang, required, recorded, recorded_at, recorded_by)"
+            " VALUES (?,?,?,?,?,?) ON CONFLICT(production_id, lang) DO UPDATE SET required=excluded.required,"
+            " recorded=excluded.recorded, recorded_at=excluded.recorded_at, recorded_by=excluded.recorded_by",
+            (prod_id, it.lang, int(required), int(recorded), recorded_at,
+             (by if recorded and not old["recorded"] else old["recorded_by"]) if recorded else ""))
+        label = config.VOICE_LANG_LABELS[it.lang]
+        if recorded and not old["recorded"]:
+            changes.append(f"voix off {label} enregistrée")
+        elif old["recorded"] and not recorded:
+            changes.append(f"voix off {label} à refaire")
+        elif required != old["required"]:
+            changes.append(f"voix off {label} {'prévue' if required else 'retirée'}")
+    return changes
 
 
 # ---------------------------------------------------------------- Planning

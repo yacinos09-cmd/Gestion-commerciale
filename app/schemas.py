@@ -11,6 +11,10 @@ Media = Literal["TV", "RADIO"]
 Stage = Literal["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"]
 SpotStatus = Literal["EN_PRODUCTION", "VALIDE", "EN_COURS", "TERMINE"]
 SlotCategory = Literal["AVANT_JT", "APRES_JT", "PROGRAMME", "RADIO"]
+Lang = Literal["AF", "FR", "AR", "SO", "EN"]
+VisitStatus = Literal["PREVUE", "REALISEE", "ANNULEE"]
+VisitResult = Literal["BON", "PROMESSE", "MAUVAIS"]
+HexColor = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
 
 
 class LoginIn(BaseModel):
@@ -29,6 +33,7 @@ class UserIn(BaseModel):
     role: Role
     active: bool = True
     password: Optional[str] = Field(default=None, min_length=6, max_length=200)
+    color: Optional[str] = HexColor
 
 
 class ClientIn(BaseModel):
@@ -56,6 +61,16 @@ class CampaignIn(BaseModel):
         return self
 
 
+class VoiceIn(BaseModel):
+    lang: Lang
+    required: bool = False
+    recorded: bool = False
+
+
+class VoicesIn(BaseModel):
+    items: list[VoiceIn]
+
+
 class ProductionIn(BaseModel):
     client_id: int
     campaign_id: Optional[int] = None
@@ -68,6 +83,7 @@ class ProductionIn(BaseModel):
     brief: str = ""
     deliverables: str = ""
     notes: str = ""
+    voiceovers: Optional[list[VoiceIn]] = None
 
 
 class StageIn(BaseModel):
@@ -130,3 +146,29 @@ class SettingsIn(BaseModel):
     alert_days_warning: int = Field(ge=1, le=90)
     alert_days_critical: int = Field(ge=0, le=60)
     production_alert_days: int = Field(ge=0, le=60)
+
+
+class VisitIn(BaseModel):
+    user_id: Optional[int] = None  # commercial ; par défaut l'utilisateur connecté
+    client_id: Optional[int] = None
+    prospect_name: str = Field(default="", max_length=200)
+    contact_name: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=60)
+    visit_date: date
+    visit_time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
+    location: str = Field(default="", max_length=200)
+    objective: str = Field(default="", max_length=2000)
+    status: VisitStatus = "PREVUE"
+
+    @model_validator(mode="after")
+    def check_target(self) -> "VisitIn":
+        if not self.client_id and not self.prospect_name.strip():
+            raise ValueError("Choisissez un client existant ou saisissez le nom du prospect")
+        return self
+
+
+class VisitReportIn(BaseModel):
+    result: VisitResult
+    summary: str = Field(min_length=3, max_length=5000)
+    next_step: str = Field(default="", max_length=1000)
+    follow_up_date: Optional[date] = None
