@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "RégieMédia"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def _base_dir() -> Path:
@@ -69,3 +69,21 @@ SLOT_CATEGORY_LABELS = {
     "PROGRAMME": "Dans les programmes",
     "RADIO": "Écran radio",
 }
+
+# Couleurs distinctes attribuées aux commerciaux (planning de prospection).
+# Le vert, l'orange et le rouge sont réservés aux résultats des rendez-vous.
+USER_COLORS = (
+    "#2563eb", "#db2777", "#7c3aed", "#0891b2", "#4f46e5", "#c026d3",
+    "#475569", "#0369a1", "#9333ea", "#be185d", "#1e3a8a", "#6d28d9",
+)
+
+VISIT_STATUSES = ("PREVUE", "REALISEE", "ANNULEE")
+VISIT_RESULTS = ("BON", "PROMESSE", "MAUVAIS")
+VISIT_RESULT_LABELS = {
+    "BON": "Bon résultat",
+    "PROMESSE": "Promesse sans engagement",
+    "MAUVAIS": "Mauvais résultat",
+}
+
+VOICE_LANGS = ("AF", "FR", "AR", "SO", "EN")
+VOICE_LANG_LABELS = {"AF": "Afar", "FR": "Français", "AR": "Arabe", "SO": "Somali", "EN": "Anglais"}

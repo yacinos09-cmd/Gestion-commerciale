@@ -9,7 +9,7 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('admin','commercial','production','lecture')),
     active INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     last_login TEXT
 );
@@ -142,6 +143,38 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS production_voiceovers (
+    production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+    lang TEXT NOT NULL CHECK (lang IN ('AF','FR','AR','SO','EN')),
+    required INTEGER NOT NULL DEFAULT 0,
+    recorded INTEGER NOT NULL DEFAULT 0,
+    recorded_at TEXT,
+    recorded_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (production_id, lang)
+);
+
+CREATE TABLE IF NOT EXISTS prospect_visits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    prospect_name TEXT NOT NULL DEFAULT '',
+    contact_name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    visit_date TEXT NOT NULL,
+    visit_time TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PREVUE' CHECK (status IN ('PREVUE','REALISEE','ANNULEE')),
+    result TEXT CHECK (result IS NULL OR result IN ('BON','PROMESSE','MAUVAIS')),
+    summary TEXT NOT NULL DEFAULT '',
+    next_step TEXT NOT NULL DEFAULT '',
+    follow_up_date TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_visits_date ON prospect_visits(visit_date);
+CREATE INDEX IF NOT EXISTS idx_visits_user ON prospect_visits(user_id);
 CREATE INDEX IF NOT EXISTS idx_campaigns_client ON campaigns(client_id);
 CREATE INDEX IF NOT EXISTS idx_spots_campaign ON spots(campaign_id);
 CREATE INDEX IF NOT EXISTS idx_spots_dates ON spots(start_date, end_date);
@@ -224,6 +257,7 @@ def init_db(seed_admin_password: str = "admin") -> None:
     conn = connect()
     try:
         conn.execute("PRAGMA journal_mode = WAL")
+        _migrate(conn)
         conn.executescript(SCHEMA)
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -239,10 +273,39 @@ def init_db(seed_admin_password: str = "admin") -> None:
                 " VALUES ('admin', 'Administrateur', ?, 'admin', 1)",
                 (hash_password(seed_admin_password),),
             )
+        _assign_colors(conn)
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (datetime.now().isoformat(),))
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Mise à niveau d'une base existante (versions précédentes)."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "users" in tables:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+        if "color" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN color TEXT NOT NULL DEFAULT ''")
+
+
+def _assign_colors(conn: sqlite3.Connection) -> None:
+    """Donne une couleur distincte à chaque utilisateur qui n'en a pas."""
+    used = {r[0] for r in conn.execute("SELECT color FROM users WHERE color != ''")}
+    for r in conn.execute("SELECT id FROM users WHERE color = '' ORDER BY id").fetchall():
+        conn.execute("UPDATE users SET color = ? WHERE id = ?", (next_color(used), r[0]))
+
+
+def next_color(used: set[str]) -> str:
+    """Première couleur de la palette non encore utilisée (puis on recommence)."""
+    for c in config.USER_COLORS:
+        if c not in used:
+            used.add(c)
+            return c
+    c = config.USER_COLORS[len(used) % len(config.USER_COLORS)]
+    used.add(c)
+    return c
 
 
 def backup(dest_dir: Path | None = None, label: str = "auto") -> Path:
