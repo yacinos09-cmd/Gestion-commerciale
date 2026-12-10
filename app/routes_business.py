@@ -325,7 +325,9 @@ def get_spot(spot_id: int, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connection
     s = one(conn, logic.SPOT_SELECT + " WHERE s.id = ?", (spot_id,))
     if not s:
         raise HTTPException(404, "Spot introuvable")
-    return logic.enrich_spots(conn, [s])[0]
+    out = logic.enrich_spots(conn, [s])[0]
+    out["history"] = logic.spot_history(conn, spot_id)
+    return out
 
 
 def _validate_spot(conn: sqlite3.Connection, data: SpotIn) -> None:
@@ -362,6 +364,7 @@ def create_spot(data: SpotIn, user: dict = Depends(COMMERCIAL), conn: sqlite3.Co
         (data.campaign_id, data.production_id, data.media, data.reference, data.title.strip(), data.duration_sec,
          data.status, _ds(data.start_date), _ds(data.end_date), data.active_days, data.notes))
     _save_placements(conn, cur.lastrowid, data)
+    logic.add_spot_to_history(conn, cur.lastrowid)  # spot saisi après coup : ses jours passés entrent dans l'historique
     _done(conn, user, "création", "spot", cur.lastrowid, data.title, "spots")
     return get_spot(cur.lastrowid, user, conn)
 
@@ -372,6 +375,7 @@ def update_spot(spot_id: int, data: SpotIn, user: dict = Depends(COMMERCIAL),
     if not one(conn, "SELECT id FROM spots WHERE id = ?", (spot_id,)):
         raise HTTPException(404, "Spot introuvable")
     _validate_spot(conn, data)
+    logic.freeze_history(conn)  # les jours passés gardent l'ancienne programmation
     conn.execute(
         "UPDATE spots SET campaign_id=?, production_id=?, media=?, reference=?, title=?, duration_sec=?, status=?,"
         " start_date=?, end_date=?, active_days=?, notes=?, updated_at=datetime('now','localtime') WHERE id=?",
@@ -385,11 +389,13 @@ def update_spot(spot_id: int, data: SpotIn, user: dict = Depends(COMMERCIAL),
 @router.post("/spots/{spot_id}/archive")
 def archive_spot(spot_id: int, archived: bool = True, user: dict = Depends(ADMIN),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
+    logic.freeze_history(conn)
     return _archive(conn, "spots", "spot", spot_id, archived, user, "spots")
 
 
 @router.delete("/spots/{spot_id}")
 def delete_spot(spot_id: int, user: dict = Depends(ADMIN), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
+    logic.freeze_history(conn)  # le spot supprimé reste visible dans l'historique des jours passés
     conn.execute("DELETE FROM spots WHERE id = ?", (spot_id,))
     _done(conn, user, "suppression", "spot", spot_id, "", "spots")
     return {"ok": True}
@@ -404,6 +410,19 @@ def planning(start: Optional[date] = None, end: Optional[date] = None, media: Op
     start = start or logic.today()
     end = end or (start + timedelta(days=6))
     return logic.build_planning(conn, start, end, media if media in config.MEDIA else None, client_id)
+
+
+@router.post("/planning/history/rebuild")
+def rebuild_history(start: date, end: date, user: dict = Depends(ADMIN),
+                    conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    """Recalcule l'historique figé d'une période passée à partir des spots actuels (correction d'une erreur)."""
+    if end < start:
+        start, end = end, start
+    if (end - start).days > 366:
+        raise HTTPException(422, "Période trop longue (un an maximum)")
+    n = logic.rebuild_history(conn, start, end)
+    _done(conn, user, "recalcul historique", "planning", None, f"{start.isoformat()} → {end.isoformat()} ({n} j)", "spots")
+    return {"days": n}
 
 
 # ================================================================== Tableau de bord
@@ -467,4 +486,12 @@ def search(q: str, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depen
         out.append({"type": "spot", "id": r["id"], "label": r["title"], "sub": f"{r['media']} · {r['reference']}"})
     for r in conn.execute("SELECT id, title, media FROM productions WHERE archived=0 AND title LIKE ? LIMIT 8", (like,)):
         out.append({"type": "production", "id": r["id"], "label": r["title"], "sub": r["media"]})
+    # courrier : en cours ET archives (référence, objet, expéditeur, client, texte)
+    for r in conn.execute("SELECT m.id, m.reference, m.subject, m.received_date, m.archived, cl.name AS cn FROM mails m"
+                          " LEFT JOIN clients cl ON cl.id = m.client_id WHERE m.reference LIKE ? OR m.subject LIKE ?"
+                          " OR m.sender LIKE ? OR cl.name LIKE ? OR m.description LIKE ? OR m.text_content LIKE ?"
+                          " ORDER BY m.received_date DESC LIMIT 10", (like,) * 6):
+        d = r["received_date"]
+        out.append({"type": "courrier", "id": r["id"], "label": f"{r['reference']} — {r['subject']}",
+                    "sub": f"{d[8:10]}/{d[5:7]}/{d[:4]}{' · ' + r['cn'] if r['cn'] else ''}{' · archivé' if r['archived'] else ''}"})
     return out

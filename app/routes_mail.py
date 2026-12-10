@@ -159,12 +159,17 @@ def _done(conn: sqlite3.Connection, user: dict, action: str, m: dict[str, Any], 
 def list_mails(q: str = "", start: Optional[date] = None, end: Optional[date] = None,
                client_id: Optional[int] = None, assignee_id: Optional[int] = None, stage: Optional[str] = None,
                campaign_id: Optional[int] = None, spot_id: Optional[int] = None, status: str = "",
-               archived: bool = False, limit: int = 300, user: dict = Depends(ANY_ROLE),
+               archived: str = "false", limit: int = 300, user: dict = Depends(ANY_ROLE),
                conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     """Recherche : texte libre (référence, expéditeur, objet, description, notes, texte, client), dates, client,
-    personne en charge, étape, campagne, spot. status = « ouverts » | « mes » | « retard »."""
-    sql = MAIL_SELECT + " WHERE m.archived = ?"
-    params: list[Any] = [int(archived)]
+    personne en charge, étape, campagne, spot. status = « ouverts » | « mes » | « retard ».
+    archived = « false » (courrier en cours), « true » (archives) ou « all » (tout l'historique)."""
+    sql = MAIL_SELECT + " WHERE 1 = 1"
+    params: list[Any] = []
+    if archived.lower() in ("true", "1"):
+        sql += " AND m.archived = 1"
+    elif archived.lower() != "all":
+        sql += " AND m.archived = 0"
     if q.strip():
         like = f"%{q.strip()}%"
         sql += (" AND (m.reference LIKE ? OR m.sender LIKE ? OR m.subject LIKE ? OR m.description LIKE ?"
@@ -210,7 +215,97 @@ def summary(user: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(g
         "SELECT SUM(stage != 'TRAITE'), SUM(stage != 'TRAITE' AND assignee_id = ?),"
         " SUM(stage != 'TRAITE' AND due_date IS NOT NULL AND due_date < ?), SUM(stage = 'RECU'),"
         " SUM(received_date = ?) FROM mails WHERE archived = 0", (user["id"], today, today)).fetchone()
-    return {"open": r[0] or 0, "mine": r[1] or 0, "late": r[2] or 0, "unassigned": r[3] or 0, "today": r[4] or 0}
+    a = conn.execute("SELECT COUNT(*), SUM(stage = 'TRAITE') FROM mails WHERE archived = 1").fetchone()
+    t = conn.execute("SELECT COUNT(*) FROM mails WHERE archived = 0 AND stage = 'TRAITE'").fetchone()[0]
+    return {"open": r[0] or 0, "mine": r[1] or 0, "late": r[2] or 0, "unassigned": r[3] or 0, "today": r[4] or 0,
+            "archived": a[0] or 0, "treated_not_archived": t or 0}
+
+
+# ------------------------------------------------------------------ dossier courrier (fichiers du serveur)
+
+def _visible(rel: str, user: dict) -> bool:
+    return not rel.startswith("_corbeille") or user["role"] == "admin"
+
+
+def _norm(path: str) -> str:
+    """Chemin relatif normalisé à l'intérieur du dossier courrier (refuse toute sortie du dossier)."""
+    rel = path.strip().strip("/")
+    if not rel:
+        return ""
+    return _abs(rel).relative_to(config.MAIL_DIR.resolve()).as_posix()
+
+
+@router.get("/browse")
+def browse(path: str = "", user: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    """Parcours du dossier courrier du serveur : années → mois → jours → courriers → fichiers."""
+    rel = _norm(path)
+    if not _visible(rel, user):
+        raise HTTPException(403, "Corbeille réservée à l'administrateur")
+    base = _abs(rel) if rel else config.MAIL_DIR.resolve()
+    if not base.exists() or not base.is_dir():
+        raise HTTPException(404, "Dossier introuvable")
+    # fiches courrier par dossier (pour afficher référence / objet / état d'archivage)
+    by_folder = {m["folder"]: m for m in rows(conn.execute(
+        "SELECT m.id, m.reference, m.subject, m.sender, m.archived, m.stage, m.folder, cl.name AS client_name"
+        " FROM mails m LEFT JOIN clients cl ON cl.id = m.client_id WHERE m.folder LIKE ?", (f"{rel}%",)))}
+    folders, files = [], []
+    depth = len(rel.split("/")) if rel else 0
+    # années, mois et jours : du plus récent au plus ancien ; courriers et fichiers : dans l'ordre
+    children = sorted(base.iterdir(), key=lambda p: p.name, reverse=depth < 3)
+    children.sort(key=lambda p: p.name.startswith("_"))
+    for child in children:
+        crel = f"{rel}/{child.name}" if rel else child.name
+        if child.name.startswith(".") or not _visible(crel, user):
+            continue
+        if child.is_dir():
+            n_mails = sum(1 for f in by_folder if f == crel or f.startswith(crel + "/"))
+            n_files = sum(1 for p in child.rglob("*") if p.is_file())
+            folders.append({"name": child.name, "path": crel, "mails": n_mails, "files": n_files,
+                            "mail": by_folder.get(crel)})
+        else:
+            st = child.stat()
+            files.append({"name": child.name, "path": crel, "size": st.st_size,
+                          "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                          "mime": MIME.get(child.suffix.lower(), "")})
+    crumbs = []
+    acc = ""
+    for part in [p for p in rel.split("/") if p]:
+        acc = f"{acc}/{part}" if acc else part
+        crumbs.append({"name": part, "path": acc})
+    return {"path": rel, "crumbs": crumbs, "folders": folders, "files": files, "mail": by_folder.get(rel),
+            "server_path": str(base)}
+
+
+@router.get("/raw")
+def raw_file(path: str, download: bool = False, user: dict = Depends(ANY_ROLE)) -> FileResponse:
+    """Ouvre un fichier du dossier courrier par son chemin (lecture seule, sans sortir du dossier)."""
+    rel = _norm(path)
+    if not rel or not _visible(rel, user):
+        raise HTTPException(403, "Accès refusé")
+    p = _abs(rel)
+    if not p.is_file():
+        raise HTTPException(404, "Fichier introuvable")
+    return FileResponse(p, media_type=MIME.get(p.suffix.lower()) or None, filename=p.name,
+                        content_disposition_type="attachment" if download else "inline")
+
+
+@router.post("/archive-treated")
+def archive_treated(before: Optional[date] = None, user: dict = Depends(PRODUCTION),
+                    conn: sqlite3.Connection = Depends(get_db)) -> dict[str, int]:
+    """Classe aux archives tous les courriers « traités » (reçus avant une date, si précisée)."""
+    sql = "SELECT id FROM mails WHERE archived = 0 AND stage = 'TRAITE'"
+    params: list[Any] = []
+    if before:
+        sql += " AND received_date < ?"
+        params.append(before.isoformat())
+    ids = [r[0] for r in conn.execute(sql, params)]
+    for mid in ids:
+        _set_archived(conn, mid, True, user)
+    if ids:
+        audit(conn, user, "archivage groupé", "courrier", None, f"{len(ids)} courrier(s) traité(s)")
+        conn.commit()
+        hub.notify("mails", _who(user))
+    return {"archived": len(ids)}
 
 
 @router.get("/files/{file_id}")
@@ -380,12 +475,27 @@ def delete_file(mail_id: int, file_id: int, user: dict = Depends(PRODUCTION),
     return get_mail(mail_id, user, conn)
 
 
+def _set_archived(conn: sqlite3.Connection, mail_id: int, archived: bool, user: dict) -> None:
+    m = one(conn, "SELECT stage FROM mails WHERE id = ?", (mail_id,))
+    if archived:
+        conn.execute("UPDATE mails SET archived = 1, archived_at = datetime('now','localtime'), archived_by = ?"
+                     " WHERE id = ?", (_who(user), mail_id))
+    else:
+        conn.execute("UPDATE mails SET archived = 0, archived_at = NULL, archived_by = '' WHERE id = ?", (mail_id,))
+    _history(conn, mail_id, user, m["stage"], m["stage"],
+             "Classé aux archives" if archived else "Sorti des archives (repris en traitement)")
+
+
 @router.post("/{mail_id}/archive")
-def archive_mail(mail_id: int, archived: bool = True, user: dict = Depends(ADMIN),
+def archive_mail(mail_id: int, archived: bool = True, user: dict = Depends(PRODUCTION),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
+    """Archive / désarchive. Un courrier non traité ne peut être archivé que par un administrateur."""
     m = _get(conn, mail_id)
-    conn.execute("UPDATE mails SET archived = ? WHERE id = ?", (int(archived), mail_id))
-    _done(conn, user, "archivage" if archived else "désarchivage", m)
+    if archived and m["stage"] != "TRAITE" and user["role"] != "admin":
+        raise HTTPException(409, "Passez d'abord le courrier à l'étape « Traité » avant de l'archiver")
+    if bool(m["archived"]) != archived:
+        _set_archived(conn, mail_id, archived, user)
+        _done(conn, user, "archivage" if archived else "désarchivage", m)
     return {"ok": True}
 
 
