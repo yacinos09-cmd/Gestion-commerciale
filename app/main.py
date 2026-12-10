@@ -12,6 +12,7 @@ from . import config, db
 from .realtime import hub
 from .routes_admin import router as admin_router
 from .routes_business import router as business_router
+from .routes_mail import router as mail_router
 from .routes_prospection import router as prospection_router
 from .security import user_from_token
 
@@ -31,6 +32,7 @@ app = FastAPI(title=config.APP_NAME, version=config.APP_VERSION, lifespan=lifesp
 app.include_router(admin_router)
 app.include_router(business_router)
 app.include_router(prospection_router)
+app.include_router(mail_router)
 
 
 @app.exception_handler(ValueError)

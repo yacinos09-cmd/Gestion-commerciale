@@ -2,7 +2,8 @@
 # Construction : pyinstaller RegieMedia.spec  →  dist/RegieMedia(.exe)
 from PyInstaller.utils.hooks import collect_submodules
 
-hidden = collect_submodules("uvicorn") + collect_submodules("websockets") + ["app.main"]
+hidden = (collect_submodules("uvicorn") + collect_submodules("websockets") + collect_submodules("multipart")
+          + collect_submodules("python_multipart") + ["app.main"])
 
 a = Analysis(
     ["run.py"],

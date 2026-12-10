@@ -42,11 +42,11 @@ class Hub:
                 with self._lock:
                     self._clients.pop(ws, None)
 
-    def notify(self, entity: str, by: str = "") -> None:
+    def notify(self, entity: str, by: str = "", extra: dict[str, Any] | None = None) -> None:
         """Appelable depuis une route synchrone (thread) : planifie la diffusion."""
         if self.loop is None or self.loop.is_closed():
             return
-        msg = {"type": "change", "entity": entity, "by": by}
+        msg = {"type": "change", "entity": entity, "by": by, **(extra or {})}
         try:
             asyncio.run_coroutine_threadsafe(self.broadcast(msg), self.loop)
         except RuntimeError:

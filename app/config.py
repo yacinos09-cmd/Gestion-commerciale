@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "RégieMédia"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 
 def _base_dir() -> Path:
@@ -28,6 +28,7 @@ STATIC_DIR = _resource_dir() / "static"
 DATA_DIR = Path(os.environ.get("REGIE_DATA_DIR", BASE_DIR / "data")).resolve()
 DB_PATH = Path(os.environ.get("REGIE_DB_PATH", DATA_DIR / "regie.db")).resolve()
 BACKUP_DIR = DATA_DIR / "backups"
+MAIL_DIR = Path(os.environ.get("REGIE_MAIL_DIR", DATA_DIR / "courrier")).resolve()
 
 HOST = os.environ.get("REGIE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("REGIE_PORT", "8000"))
@@ -87,3 +88,16 @@ VISIT_RESULT_LABELS = {
 
 VOICE_LANGS = ("AF", "FR", "AR", "SO", "EN")
 VOICE_LANG_LABELS = {"AF": "Afar", "FR": "Français", "AR": "Arabe", "SO": "Somali", "EN": "Anglais"}
+
+# Courrier papier arrivé : étapes de traitement (progression)
+MAIL_STAGES = ("RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE")
+MAIL_STAGE_LABELS = {
+    "RECU": "Reçu / enregistré",
+    "ATTRIBUE": "Attribué",
+    "EN_COURS": "En traitement",
+    "ATTENTE": "En attente de retour",
+    "TRAITE": "Traité / classé",
+}
+MAIL_PRIORITIES = ("NORMALE", "URGENTE")
+MAIL_MAX_FILE_MB = 25
+MAIL_ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".txt"}
