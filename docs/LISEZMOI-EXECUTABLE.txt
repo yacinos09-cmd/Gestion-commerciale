@@ -19,6 +19,9 @@ RégieMédia — version exécutable
    Sur les autres postes du réseau, ouvrez cette adresse dans Chrome, Edge,
    Firefox ou Safari. Rien à installer sur ces postes.
 
+   Téléphones : même adresse, depuis le Wi-Fi du bureau. Le courrier peut
+   être photographié directement depuis le téléphone (menu « Courrier arrivé »).
+
 4. Première connexion : identifiant « admin », mot de passe « admin ».
    Le logiciel vous demande aussitôt de choisir un nouveau mot de passe.
    Créez ensuite les comptes de l'équipe dans « Utilisateurs & droits ».
@@ -30,5 +33,6 @@ Options utiles (à ajouter après le nom du programme) :
    --data CHEMIN   place la base de données dans un autre dossier
 
 Sauvegardes : automatiques chaque jour dans data/backups (14 conservées),
-et téléchargeables depuis « Paramètres & sauvegardes ».
+et téléchargeables depuis « Paramètres & sauvegardes ». Les scans du courrier
+sont dans data/courrier (rangés par date) : sauvegardez tout le dossier data.
 Pour arrêter le serveur : fermez la fenêtre ou faites Ctrl+C.

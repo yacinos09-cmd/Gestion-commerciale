@@ -2,7 +2,11 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="RégieMédia">
   <title>RégieMédia</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f172a'/><circle cx='16' cy='16' r='7' fill='%23ef4444'/></svg>">
   <link rel="stylesheet" href="/static/app.css">
@@ -31,6 +35,7 @@
     </aside>
     <div class="main">
       <header class="topbar">
+        <button class="btn ghost menu-btn" id="menu-btn" aria-label="Menu">☰</button>
         <div class="search">
           <input id="global-search" type="search" placeholder="Rechercher un client, une campagne, un spot, une production…  ( / )" autocomplete="off">
           <div id="search-results" class="search-results hidden"></div>
@@ -48,8 +53,11 @@
     </div>
   </div>
 
+  <div id="menu-overlay" class="menu-overlay"></div>
+  <button id="fab-mail" class="fab hidden" title="Nouveau courrier arrivé">✉ ＋ Courrier</button>
   <div id="modal-root"></div>
   <div id="toasts" class="toasts"></div>
+  <script src="/static/courrier.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

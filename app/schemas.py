@@ -14,6 +14,8 @@ SlotCategory = Literal["AVANT_JT", "APRES_JT", "PROGRAMME", "RADIO"]
 Lang = Literal["AF", "FR", "AR", "SO", "EN"]
 VisitStatus = Literal["PREVUE", "REALISEE", "ANNULEE"]
 VisitResult = Literal["BON", "PROMESSE", "MAUVAIS"]
+MailStage = Literal["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]
+Priority = Literal["NORMALE", "URGENTE"]
 HexColor = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
 
 
@@ -172,3 +174,30 @@ class VisitReportIn(BaseModel):
     summary: str = Field(min_length=3, max_length=5000)
     next_step: str = Field(default="", max_length=1000)
     follow_up_date: Optional[date] = None
+
+
+class MailIn(BaseModel):
+    received_date: date
+    sender: str = Field(default="", max_length=200)
+    client_id: Optional[int] = None
+    subject: str = Field(min_length=1, max_length=300)
+    description: str = Field(default="", max_length=5000)
+    notes: str = Field(default="", max_length=5000)
+    source_type: Literal["SCAN", "TEXTE"] = "SCAN"
+    text_content: str = Field(default="", max_length=200_000)
+    priority: Priority = "NORMALE"
+    assignee_id: Optional[int] = None
+    due_date: Optional[date] = None
+    campaign_id: Optional[int] = None
+    spot_id: Optional[int] = None
+
+    @model_validator(mode="after")
+    def check_text(self) -> "MailIn":
+        if self.source_type == "TEXTE" and not self.text_content.strip():
+            raise ValueError("Collez le texte du courrier (ou choisissez « Scanner »)")
+        return self
+
+
+class MailStageIn(BaseModel):
+    stage: MailStage
+    comment: str = Field(default="", max_length=1000)
