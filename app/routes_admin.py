@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import config, db
+from . import config, db, logic
 from .db import get_db, get_setting, one, rows
 from .realtime import hub
 from .schemas import LoginIn, PasswordChangeIn, SettingsIn, SlotIn, UserIn
@@ -163,6 +163,7 @@ def update_slot(slot_id: int, data: SlotIn, user: dict = Depends(ADMIN),
                 conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     if not one(conn, "SELECT id FROM slots WHERE id = ?", (slot_id,)):
         raise HTTPException(404, "Créneau introuvable")
+    logic.freeze_history(conn)  # l'historique garde le nom et la capacité d'origine de l'écran
     conn.execute(
         "UPDATE slots SET media=?, category=?, name=?, start_time=?, end_time=?, capacity_sec=?, active=?, sort_order=?"
         " WHERE id=?",
