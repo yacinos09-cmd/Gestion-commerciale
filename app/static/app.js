@@ -204,6 +204,8 @@ async function start() {
   const now = new Date();
   $("#today").textContent = `${["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"][now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
   buildNav();
+  refreshMailBadge();
+  $("#fab-mail").classList.toggle("hidden", !can.production());
   connectWS();
   if (!location.hash) location.hash = "#/tableau-de-bord";
   render();
@@ -252,7 +254,9 @@ function connectWS() {
     } else if (msg.type === "change") {
       invalidate();
       const me = S.user?.full_name || S.user?.username;
-      if (msg.by && msg.by !== me) toast(`Mise à jour par ${msg.by}`);
+      if (msg.assigned_to === S.user?.id && msg.by !== me) toast(`📬 Le courrier ${msg.reference} vous est confié : ${msg.subject}`, "ok");
+      else if (msg.by && msg.by !== me) toast(`Mise à jour par ${msg.by}`);
+      if (msg.entity === "mails") refreshMailBadge();
       liveRefresh();
     }
   };
@@ -272,6 +276,7 @@ const ROUTES = [
   { path: "planning", label: "Planning de diffusion", ico: "▦", view: viewPlanning },
   { path: "spots", label: "Spots TV & Radio", ico: "▶", view: viewSpots },
   { path: "productions", label: "Productions", ico: "✎", view: viewProductions },
+  { path: "courrier", label: "Courrier arrivé", ico: "✉", view: viewCourrier },
   { sep: "Commercial" },
   { path: "clients", label: "Clients", ico: "☰", view: viewClients },
   { path: "campagnes", label: "Campagnes", ico: "◆", view: viewCampaigns },
@@ -303,7 +308,7 @@ async function render(isLive = false) {
     view.innerHTML = `<div class="panel"><div class="empty">${esc(e.message)}</div></div>`;
   }
 }
-window.addEventListener("hashchange", () => { window.scrollTo(0, 0); render(); });
+window.addEventListener("hashchange", () => { document.body.classList.remove("menu-open"); window.scrollTo(0, 0); render(); });
 
 function go(hash) { if (location.hash === hash) render(); else location.hash = hash; }
 
@@ -344,7 +349,7 @@ function setupSearch() {
 
 // ====================================================================== Tableau de bord
 async function viewDashboard(view) {
-  const d = await GET("/api/dashboard");
+  const [d, mails, msum] = await Promise.all([GET("/api/dashboard"), GET("/api/mails?limit=6"), GET("/api/mails/summary")]);
   const f = S.filters.dash || (S.filters.dash = { media: "", client: "", urgency: "" });
   const k = d.kpi;
   const clients = [...new Map(d.on_air.map((s) => [s.client_id, s.client_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
@@ -359,6 +364,7 @@ async function viewDashboard(view) {
       <div class="kpi" data-go="#/productions"><div class="label">Productions en cours</div><div class="value">${k.productions_open}</div><div class="hint">${k.upcoming} spot(s) à venir</div></div>
       <div class="kpi ${k.productions_late ? "alert" : ""}" data-go="#/productions"><div class="label">Productions en retard</div><div class="value">${k.productions_late}</div><div class="hint">échéance dépassée</div></div>
       <div class="kpi ${k.issues ? "alert" : ""}" data-go="#/planning"><div class="label">Alertes de programmation</div><div class="value">${k.issues}</div><div class="hint">incohérences / écrans saturés</div></div>
+      <div class="kpi ${msum.late ? "alert" : msum.open ? "warn" : ""}" data-go="#/courrier"><div class="label">Courrier à traiter</div><div class="value">${msum.open}</div><div class="hint">${msum.mine} pour moi · ${msum.late} en retard</div></div>
     </div>
     <div class="dash-grid">
       <div>
@@ -380,6 +386,11 @@ async function viewDashboard(view) {
             <td>Début <b>${fmtDate(s.start_date)}</b></td><td>${statusBadge(s.effective_status)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
       </div>
       <div>
+        <div class="panel">
+          <div class="panel-head"><h2>Traitement des derniers courriers</h2><div class="spacer"></div>
+            ${can.production() ? `<button class="btn small" id="dash-mail">＋ Courrier</button>` : ""}<a href="#/courrier" class="small">Tout voir →</a></div>
+          <div class="mail-list compact">${mails.items.length ? mails.items.map(mailRow).join("") : `<div class="empty">Aucun courrier enregistré</div>`}</div>
+        </div>
         <div class="panel">
           <div class="panel-head"><h2>Productions en cours</h2><div class="spacer"></div><a href="#/productions" class="small">Tout voir →</a></div>
           <div class="prod-list">${d.productions.length ? d.productions.map(prodItem).join("") : `<div class="empty">Aucune production en cours</div>`}</div>
@@ -416,7 +427,9 @@ async function viewDashboard(view) {
   $$("[data-urg]", view).forEach((el) => el.onclick = () => { f.urgency = "soon"; $("#f-urg").value = "soon"; drawOnAir(); });
   $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
   $("#new-prod") && ($("#new-prod").onclick = () => productionForm());
+  $("#dash-mail") && ($("#dash-mail").onclick = () => mailForm());
   bindRows(view);
+  bindMailRows(view);
 }
 
 function stepper(p) {
@@ -604,8 +617,10 @@ async function openSpot(id) {
         <dt>Créneaux</dt><dd>${s.placements.map((p) => `${esc(p.slot_name)} <span class="muted small">${esc(CAT_LABEL[p.slot_category])}${p.start_time ? " · " + p.start_time : ""}</span> — ${p.passages_per_day} passage(s)/jour`).join("<br>") || "—"}</dd>
         <dt>Notes</dt><dd>${esc(s.notes || "—")}</dd>
       </dl></div>
-      ${s.issues.length ? `<div class="issues-box">${s.issues.map((i) => `<div class="${i.level}">${i.level === "error" ? "⛔" : "⚠"} ${esc(i.msg)}</div>`).join("")}</div>` : ""}`,
+      ${s.issues.length ? `<div class="issues-box">${s.issues.map((i) => `<div class="${i.level}">${i.level === "error" ? "⛔" : "⚠"} ${esc(i.msg)}</div>`).join("")}</div>` : ""}
+      <h3 style="margin-top:14px">Courriers liés à ce spot</h3><div id="spot-mails" class="muted small">Chargement…</div>`,
     onMount: (el, close) => {
+      linkedMails($("#spot-mails", el), { spot_id: s.id });
       $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close));
       $$("[data-open-prod]", el).forEach((a) => a.onclick = () => { close(); openProduction(Number(a.dataset.openProd)); });
     },
@@ -890,7 +905,7 @@ function clientForm(c = null) {
 }
 
 async function viewClientDetail(view, id) {
-  const c = await GET(`/api/clients/${id}`);
+  const [c, cm] = await Promise.all([GET(`/api/clients/${id}`), GET(`/api/mails?client_id=${id}`)]);
   const tab = S.filters.clientTab || "spots";
   view.innerHTML = `
     <div class="page-head"><a href="#/clients">← Clients</a><h1>${esc(c.name)}</h1>${c.archived ? `<span class="badge">Archivé</span>` : ""}<div class="spacer"></div>
@@ -904,10 +919,11 @@ async function viewClientDetail(view, id) {
         <dt>Notes</dt><dd style="white-space:pre-wrap">${esc(c.notes || "—")}</dd><dt>Client depuis</dt><dd>${fmtDate(c.created_at)}</dd>
       </dl></div></div>
       <div class="panel">
-        <div class="tabs">${[["spots", `Spots (${c.spots.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["productions", `Productions (${c.productions.length})`], ["visits", `Prospection (${c.visits.length})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+        <div class="tabs">${[["spots", `Spots (${c.spots.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["productions", `Productions (${c.productions.length})`], ["visits", `Prospection (${c.visits.length})`], ["mails", `Courrier (${cm.total})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="table-wrap">${{
           spots: c.spots.length ? `<table><thead><tr><th>Support</th><th>Spot</th><th>Période</th><th>Statut</th><th>Échéance</th></tr></thead><tbody>${c.spots.map((s) => `<tr class="click" data-spot="${s.id}"><td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.campaign_name)} · ${s.duration_sec}s</div></td><td class="num small">${fmtDate(s.start_date)} → <b>${fmtDate(s.end_date)}</b></td><td>${statusBadge(s.effective_status)}</td><td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun spot</div>`,
           campaigns: c.campaigns.length ? `<table><thead><tr><th>Campagne</th><th>Période</th><th>Budget</th><th></th></tr></thead><tbody>${c.campaigns.map((k) => `<tr><td><div class="title">${esc(k.name)}</div><div class="sub">${esc(k.description)}</div></td><td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.budget != null ? Number(k.budget).toLocaleString("fr-FR") : "—"}</td><td class="actions">${can.commercial() ? `<button class="btn small" data-edit-camp="${k.id}">Modifier</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune campagne</div>`,
+          mails: cm.items.length ? `<div class="mail-list compact">${cm.items.map(mailRow).join("")}</div>` : `<div class="empty">Aucun courrier pour ce client</div>`,
           visits: c.visits.length ? `<table><thead><tr><th>Date</th><th>Commercial</th><th>Objet</th><th>Résultat</th></tr></thead><tbody>${c.visits.map((v) => `<tr class="click" data-visit="${v.id}"><td class="num">${fmtDate(v.visit_date)} ${esc(v.visit_time)}</td><td>${salesPill(v.commercial, v.commercial_color)}</td><td><div>${esc(v.objective || "—")}</div>${v.summary ? `<div class="sub">${esc(v.summary)}</div>` : ""}</td><td>${resultBadge(v)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun rendez-vous de prospection</div>`,
           productions: c.productions.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Étape</th><th>Échéance</th></tr></thead><tbody>${c.productions.map((p) => `<tr class="click" data-prod="${p.id}"><td>${mediaBadge(p.media)}</td><td class="title">${esc(p.title)}</td><td>${esc(STAGE_LABEL[p.stage])}</td><td class="num">${fmtDate(p.deadline)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`,
         }[tab]}</div>
@@ -916,6 +932,7 @@ async function viewClientDetail(view, id) {
   $$("[data-tab]", view).forEach((b) => b.onclick = () => { S.filters.clientTab = b.dataset.tab; render(); });
   $$("[data-visit]", view).forEach((r) => r.onclick = () => openVisit(Number(r.dataset.visit)));
   bindRows(view);
+  bindMailRows(view);
   $("#c-edit") && ($("#c-edit").onclick = () => clientForm(c));
   $("#c-camp") && ($("#c-camp").onclick = () => campaignForm(null, c.id));
   $("#c-spot") && ($("#c-spot").onclick = () => {
@@ -1286,9 +1303,14 @@ document.addEventListener("DOMContentLoaded", () => {
   // Échap ferme la fenêtre ouverte au premier plan, où que soit le curseur
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    document.body.classList.remove("menu-open");
     const top = $("#modal-root").lastElementChild;
     if (top) { e.preventDefault(); $("[data-close]", top).click(); }
   });
+  // Menu latéral sur téléphone / tablette
+  $("#menu-btn").onclick = (e) => { e.stopPropagation(); document.body.classList.toggle("menu-open"); };
+  $("#menu-overlay").onclick = () => document.body.classList.remove("menu-open");
+  $("#fab-mail").onclick = () => mailForm();
   $("#user-btn").onclick = (e) => { e.stopPropagation(); $("#user-dropdown").classList.toggle("hidden"); };
   document.addEventListener("click", () => $("#user-dropdown").classList.add("hidden"));
   $("#user-dropdown").onclick = (e) => {
