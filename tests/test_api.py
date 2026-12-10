@@ -304,3 +304,130 @@ def test_mail_flow(client, admin):
     assert client.delete(f"/api/mails/{m['id']}", headers=prod).status_code == 403
     assert client.delete(f"/api/mails/{m['id']}", headers=admin).status_code == 200
     assert any((config.MAIL_DIR / "_corbeille").iterdir())
+
+
+def test_diffusion_history_is_kept(client, admin):
+    slots = client.get("/api/slots", headers=admin).json()
+    radio = next(s for s in slots if s["media"] == "RADIO")
+    cl = client.post("/api/clients", headers=admin, json={"name": "Client Historique"}).json()
+    camp = client.post("/api/campaigns", headers=admin, json={"client_id": cl["id"], "name": "Camp hist"}).json()
+    sp = client.post("/api/spots", headers=admin, json={
+        "campaign_id": camp["id"], "media": "RADIO", "title": "Ancien titre", "duration_sec": 20,
+        "start_date": d(-5), "end_date": d(5), "status": "VALIDE",
+        "placements": [{"slot_id": radio["id"], "passages_per_day": 2}]}).json()
+
+    def cell(day, spot_id=None):
+        plan = client.get(f"/api/planning?start={d(-6)}&end={d(2)}&client_id={cl['id']}", headers=admin).json()
+        e = next((e for e in plan["entries"] if e["date"] == day and e["slot_id"] == radio["id"]), None)
+        return plan, [i for i in (e["items"] if e else []) if spot_id is None or i["spot_id"] == spot_id]
+
+    plan, items = cell(d(-2), sp["id"])
+    assert d(-2) in plan["history_days"] and d(0) not in plan["history_days"]
+    assert items and items[0]["history"] and items[0]["title"] == "Ancien titre"
+
+    # modification : le passé garde l'ancienne programmation, l'avenir prend la nouvelle
+    upd = {"campaign_id": camp["id"], "media": "RADIO", "title": "Nouveau titre", "duration_sec": 20,
+           "start_date": d(0), "end_date": d(5), "status": "VALIDE",
+           "placements": [{"slot_id": radio["id"], "passages_per_day": 1}]}
+    assert client.put(f"/api/spots/{sp['id']}", headers=admin, json=upd).status_code == 200
+    _, items = cell(d(-2), sp["id"])
+    assert items[0]["title"] == "Ancien titre" and items[0]["passages"] == 2
+    _, items = cell(d(1), sp["id"])
+    assert items[0]["title"] == "Nouveau titre" and not items[0].get("history")
+    assert client.get(f"/api/spots/{sp['id']}", headers=admin).json()["history"]["days"] >= 5
+
+    # suppression : l'historique des jours passés reste
+    assert client.delete(f"/api/spots/{sp['id']}", headers=admin).status_code == 200
+    _, items = cell(d(-2), sp["id"])
+    assert items and items[0]["title"] == "Ancien titre"
+    _, items = cell(d(1), sp["id"])
+    assert not items
+
+    # spot saisi après coup avec des dates passées : ajouté à l'historique
+    late = client.post("/api/spots", headers=admin, json={**upd, "title": "Saisi en retard", "start_date": d(-3)}).json()
+    _, items = cell(d(-3), late["id"])
+    assert items and items[0]["history"]
+
+    # recalcul par l'administrateur (le spot supprimé disparaît du passé), interdit aux autres rôles
+    lect = login(client, "dir1", "secret1")
+    assert client.post(f"/api/planning/history/rebuild?start={d(-6)}&end={d(-1)}", headers=lect).status_code == 403
+    assert client.post(f"/api/planning/history/rebuild?start={d(-6)}&end={d(-1)}", headers=admin).json()["days"] == 6
+    _, items = cell(d(-2), sp["id"])
+    assert not items
+
+
+def test_mail_archives_and_folder(client, admin):
+    prod = login(client, "prod1", "secret1")
+    lect = login(client, "dir1", "secret1")
+    m = client.post("/api/mails", headers=prod, json={"received_date": "2026-11-03", "subject": "Facture novembre",
+                                                    "sender": "Imprimerie Sud"}).json()
+    client.post(f"/api/mails/{m['id']}/files", headers=prod,
+                files=[("files", ("scan.jpg", b"\xff\xd8archive", "image/jpeg"))])
+    # pas d'archivage avant traitement (sauf administrateur)
+    assert client.post(f"/api/mails/{m['id']}/archive", headers=prod).status_code == 409
+    client.post(f"/api/mails/{m['id']}/stage", headers=prod, json={"stage": "TRAITE"})
+    assert client.post(f"/api/mails/{m['id']}/archive", headers=prod).status_code == 200
+    got = client.get(f"/api/mails/{m['id']}", headers=lect).json()
+    assert got["archived"] == 1 and got["archived_at"] and got["archived_by"] == "prod1"
+    assert got["history"][0]["comment"] == "Classé aux archives"
+
+    # listes : en cours / archives / tout l'historique, avec la recherche
+    assert client.get("/api/mails?q=Facture novembre", headers=lect).json()["total"] == 0
+    assert client.get("/api/mails?q=Facture novembre&archived=true", headers=lect).json()["total"] == 1
+    assert client.get("/api/mails?q=Imprimerie&archived=all", headers=lect).json()["total"] == 1
+    assert client.get("/api/mails/summary", headers=lect).json()["archived"] >= 1
+    found = client.get("/api/search?q=Facture novembre", headers=lect).json()
+    assert any(r["type"] == "courrier" and r["id"] == m["id"] and "archivé" in r["sub"] for r in found)
+
+    # dossier courrier : année › mois › jour › référence › fichiers
+    root = client.get("/api/mails/browse", headers=lect).json()
+    assert "2026" in [f["name"] for f in root["folders"]]
+    assert "_corbeille" not in [f["name"] for f in root["folders"]]
+    day = client.get("/api/mails/browse?path=2026/11/03", headers=lect).json()
+    folder = next(f for f in day["folders"] if f["name"] == m["reference"])
+    assert folder["mail"]["archived"] == 1 and folder["files"] == 1
+    inside = client.get(f"/api/mails/browse?path={folder['path']}", headers=lect).json()
+    assert inside["mail"]["id"] == m["id"] and [f["name"] for f in inside["files"]] == ["page-01.jpg"]
+    token = lect["Authorization"].split()[1]
+    assert client.get(f"/api/mails/raw?path={folder['path']}/page-01.jpg&token={token}").content == b"\xff\xd8archive"
+    assert client.get("/api/mails/raw?path=../regie.db", headers=lect).status_code == 400
+    assert client.get("/api/mails/browse?path=2026/../_corbeille", headers=lect).status_code in (403, 404)
+
+    # archivage groupé des courriers traités, puis sortie des archives
+    m2 = client.post("/api/mails", headers=prod, json={"received_date": d(0), "subject": "Accusé"}).json()
+    client.post(f"/api/mails/{m2['id']}/stage", headers=prod, json={"stage": "TRAITE"})
+    assert client.post("/api/mails/archive-treated", headers=prod).json()["archived"] >= 1
+    assert client.post(f"/api/mails/{m2['id']}/archive?archived=false", headers=prod).status_code == 200
+    assert client.get(f"/api/mails/{m2['id']}", headers=prod).json()["archived"] == 0
+
+
+def test_prospection_history_kept(client, admin):
+    client.post("/api/users", headers=admin,
+                json={"username": "vend3", "full_name": "Vendeur Trois", "role": "commercial", "password": "secret1"})
+    v3 = login(client, "vend3", "secret1")
+    r = client.post("/api/prospection/visits", headers=v3,
+                    json={"prospect_name": "Pharmacie du Port", "visit_date": d(1), "visit_time": "09:00"})
+    vid = r.json()["id"]
+    body = {"prospect_name": "Pharmacie du Port", "visit_date": d(-2), "visit_time": "11:00", "objective": "Présentation"}
+    client.put(f"/api/prospection/visits/{vid}", headers=v3, json=body)
+    client.post(f"/api/prospection/visits/{vid}/report", headers=v3, json={"result": "BON", "summary": "Commande radio"})
+    client.post(f"/api/prospection/visits/{vid}/report", headers=v3, json={"result": "PROMESSE", "summary": "Finalement à confirmer"})
+    v = client.get(f"/api/prospection/visits/{vid}", headers=admin).json()
+    actions = [h["action"] for h in v["history"]]
+    assert actions[-1] == "Rendez-vous planifié" and "Rendez-vous déplacé" in actions
+    assert actions[0] == "Compte rendu modifié" and "Commande radio" in v["history"][0]["details"]
+
+    # un rendez-vous passé / avec compte rendu ne se supprime pas (on l'annule)
+    assert client.delete(f"/api/prospection/visits/{vid}", headers=v3).status_code == 409
+    # recherche dans tout l'historique
+    res = client.get(f"/api/prospection/visits?start=2000-01-01&end={d(30)}&q=confirmer", headers=admin).json()
+    assert [x["id"] for x in res["visits"]] == [vid]
+
+    # commercial désactivé : son historique reste dans le planning
+    me = client.get("/api/auth/me", headers=v3).json()
+    client.put(f"/api/users/{me['id']}", headers=admin,
+               json={"username": "vend3", "full_name": "Vendeur Trois", "role": "commercial", "active": False})
+    sales = client.get("/api/prospection/commercials", headers=admin).json()
+    assert any(u["id"] == me["id"] and u["active"] == 0 for u in sales)
+    res = client.get(f"/api/prospection/visits?start={d(-7)}&end={d(7)}&user_id={me['id']}", headers=admin).json()
+    assert len(res["visits"]) == 1
