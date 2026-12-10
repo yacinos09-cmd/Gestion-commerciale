@@ -46,6 +46,8 @@ users (commercial) ──< prospect_visits >── clients (facultatif : prospec
 mails ──< mail_files      (pages scannées, rangées dans data/courrier/AAAA/MM/JJ/REF/)
 mails ──< mail_history    (progression du traitement)
 mails >── clients, campaigns, spots (liens facultatifs), users (personne chargée du suivi)
+diffusion_days ──< diffusion_log   (historique figé du planning : jour × écran × spot)
+prospect_visits ──< visit_history  (reports, annulations, comptes rendus successifs)
 settings (clé/valeur)
 ```
 
@@ -62,9 +64,12 @@ settings (clé/valeur)
 | `placements` | id, spot_id → spots, slot_id → slots, passages_per_day — **unique (spot, créneau)** |
 | `production_voiceovers` | production_id, lang (`AF` afar, `FR`, `AR`, `SO` somali, `EN`), required, recorded, recorded_at, recorded_by |
 | `prospect_visits` | id, user_id → users (commercial), client_id → clients ou prospect_name, contact_name, phone, visit_date, visit_time, location, objective, status (`PREVUE`, `REALISEE`, `ANNULEE`), result (`BON`, `PROMESSE`, `MAUVAIS`), summary, next_step, follow_up_date |
-| `mails` | id, reference (`CR-AAAA-NNNN`), received_date, sender, client_id, subject, description, notes, source_type (`SCAN` / `TEXTE`), text_content, priority (`NORMALE` / `URGENTE`), stage (`RECU` → `ATTRIBUE` → `EN_COURS` → `ATTENTE` → `TRAITE`), assignee_id → users, due_date, campaign_id, spot_id, folder, created_by, archived |
+| `mails` | id, reference (`CR-AAAA-NNNN`), received_date, sender, client_id, subject, description, notes, source_type (`SCAN` / `TEXTE`), text_content, priority (`NORMALE` / `URGENTE`), stage (`RECU` → `ATTRIBUE` → `EN_COURS` → `ATTENTE` → `TRAITE`), assignee_id → users, due_date, campaign_id, spot_id, folder, created_by, archived, archived_at, archived_by |
 | `mail_files` | id, mail_id, path (relatif au dossier courrier), original_name, mime, size, uploaded_by |
 | `mail_history` | id, mail_id, user_id, from_stage, to_stage, comment, created_at |
+| `diffusion_log` | day, slot_id + copie du créneau (nom, support, horaire, capacité), spot_id + copie du spot (titre, référence, client, campagne, durée), passages, statut — une ligne par jour passé, écran et spot |
+| `diffusion_days` | day (jours déjà figés), frozen_at |
+| `visit_history` | id, visit_id, user_id, action, details, created_at |
 | `audit_log` | id, user_id, action, entity, entity_id, details, created_at |
 | `settings` | key, value (nom de la station, seuils d'alerte) |
 
@@ -76,6 +81,9 @@ settings (clé/valeur)
 - *Voix off* : une production en « Prêt antenne » avec des voix off prévues mais non enregistrées déclenche une confirmation.
 - *Prospection* : un rendez-vous passé sans compte rendu apparaît « Compte rendu à saisir » ; seul le commercial concerné (ou un administrateur) peut le compléter.
 - *Courrier* : un courrier attribué passe automatiquement à l'étape « Attribué » et la personne reçoit une notification en temps réel ; échéance dépassée = « en retard ». Changer la date de réception déplace le dossier des scans pour respecter le rangement par date. Les photos prises au téléphone sont réduites (≈ 2200 px, JPEG) avant l'envoi pour rester légères sur le Wi-Fi.
+- *Historique du planning de diffusion* : à chaque consultation du planning et avant toute modification d'un spot ou d'un créneau, les jours passés pas encore figés sont recopiés dans `diffusion_log` (noms compris). Les jours passés s'affichent ensuite depuis cet historique, les jours à venir sont calculés en direct. Un spot saisi après coup avec des dates passées est ajouté à l'historique ; l'administrateur peut recalculer une période passée (`POST /api/planning/history/rebuild`).
+- *Historique de prospection* : chaque création, déplacement, annulation, changement de commercial ou correction de compte rendu est noté dans `visit_history` (l'ancien compte rendu y est conservé). Un rendez-vous passé, annulé ou avec compte rendu ne peut pas être supprimé, sauf par un administrateur.
+- *Archives du courrier* : un courrier n'est archivé qu'une fois « Traité » (l'administrateur peut tout archiver) ; il reste consultable, cherchable et ses fichiers restent dans leur dossier daté. L'explorateur `/api/mails/browse` et `/api/mails/raw` lisent le dossier courrier sans jamais en sortir ; la corbeille n'est visible que par l'administrateur.
 - *Contrôles du planning* : période invalide (fin < début), spot programmé mais non validé, production liée pas prête à antenne, support du spot ≠ support du créneau, dépassement de la capacité d'un écran (secondes cumulées par jour).
 
 ## 3. Rôles et droits (RBAC)
@@ -90,7 +98,9 @@ settings (clé/valeur)
 | Planifier ses rendez-vous de prospection et saisir ses comptes rendus | ✔ (pour tous) | ✔ (les siens) | – | – |
 | Consulter le planning de prospection | ✔ | ✔ | ✔ | ✔ |
 | Enregistrer un courrier, ajouter des scans, faire avancer son traitement | ✔ | ✔ | ✔ | – |
-| Consulter et rechercher le courrier | ✔ | ✔ | ✔ | ✔ |
+| Consulter et rechercher le courrier (archives et dossier compris) | ✔ | ✔ | ✔ | ✔ |
+| Archiver un courrier traité / le sortir des archives | ✔ | ✔ | ✔ | – |
+| Recalculer l'historique du planning de diffusion | ✔ | – | – | – |
 | Archiver / supprimer | ✔ | – | – | – |
 | Utilisateurs, créneaux, paramètres, sauvegardes, journal | ✔ | – | – | – |
 
@@ -99,7 +109,8 @@ settings (clé/valeur)
 1. **MVP (cette version)** — authentification et rôles, clients, campagnes, spots TV/Radio, créneaux (Avant JT, Après JT, Dans les programmes, tranches radio), productions avec étapes, tableau de bord avec alertes, planning jour/semaine/mois, détection des incohérences, temps réel, sauvegardes automatiques, exécutables Windows/macOS.
 2. **V1.1 (livrée)** — planning de prospection avec comptes rendus et code couleur, couleur par commercial, suivi des voix off en 5 langues, impression des plannings.
 3. **V1.2 (livrée)** — gestion du courrier arrivé (scan au téléphone ou texte collé, rangement par date, suivi, liens campagne/spot), interface utilisable sur téléphone.
-4. **V1.3** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-5. **V1.4** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-6. **V1.5** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-7. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+4. **V1.3 (livrée)** — archives du courrier consultables (liste, recherche, explorateur du dossier courrier), historique figé du planning de diffusion, historique complet du planning de prospection.
+5. **V1.4** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+6. **V1.5** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+7. **V1.6** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+8. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
