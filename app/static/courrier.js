@@ -9,6 +9,10 @@ const MAIL_QUICK = [["", "Tous"], ["ouverts", "À traiter"], ["mes", "Mes courri
 
 const canEditMail = () => can.production();
 const fileUrl = (f, download = false) => `/api/mails/files/${f.id}?token=${encodeURIComponent(S.token)}${download ? "&download=true" : ""}`;
+const rawUrl = (path, download = false) => `/api/mails/raw?path=${encodeURIComponent(path)}&token=${encodeURIComponent(S.token)}${download ? "&download=true" : ""}`;
+const MAIL_SCOPES = [["actifs", "Courrier en cours"], ["archives", "Archives"], ["tous", "Tout l'historique"], ["dossier", "📁 Dossier courrier"]];
+const MONTH_NAMES = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+function fmtSize(n) { return n >= 1048576 ? `${(n / 1048576).toFixed(1)} Mo` : `${Math.max(1, Math.round(n / 1024))} Ko`; }
 const isImage = (f) => /^image\/(jpeg|png|webp)/.test(f.mime || "");
 
 /** Barre de progression du traitement (5 étapes). */
@@ -20,7 +24,7 @@ function mailProgress(m, labels = true) {
 
 function mailRow(m) {
   return `<div class="mail-row ${m.priority === "URGENTE" ? "urgent" : ""}" data-mail="${m.id}">
-    <div class="mr-ref"><b class="num">${esc(m.reference)}</b><span class="muted small">${fmtDate(m.received_date)}</span></div>
+    <div class="mr-ref"><b class="num">${esc(m.reference)}</b><span class="muted small">${fmtDate(m.received_date)}</span>${m.archived ? `<span class="badge none" title="Archivé le ${fmtDateTime(m.archived_at)}${m.archived_by ? " par " + esc(m.archived_by) : ""}">🗄 Archivé</span>` : ""}</div>
     <div class="mr-main"><div class="title">${m.priority === "URGENTE" ? `<span class="badge error">Urgent</span> ` : ""}${esc(m.subject)}</div>
       <div class="sub">${esc(m.sender || "")}${m.client_name && m.client_name !== m.sender ? `${m.sender ? " · " : ""}<b>${esc(m.client_name)}</b>` : ""}${m.campaign_name ? ` · ◆ ${esc(m.campaign_name)}` : ""}${m.spot_title ? ` · ▶ ${esc(m.spot_title)}` : ""}</div></div>
     <div class="mr-who">${m.assignee ? salesPill(m.assignee, m.assignee_color) : `<span class="badge warning">À attribuer</span>`}</div>
@@ -44,25 +48,30 @@ async function refreshMailBadge() {
 
 // ====================================================================== Liste / recherche
 async function viewCourrier(view) {
-  const F = S.mailFilters || (S.mailFilters = { quick: "ouverts", q: "", start: "", end: "", client: "", assignee: "", stage: "" });
+  const F = S.mailFilters = Object.assign({ scope: "actifs", quick: "ouverts", q: "", start: "", end: "", client: "", assignee: "", stage: "", limit: 200, dir: "" }, S.mailFilters || {});
+  if (F.scope === "dossier") return viewMailFolder(view, F);
   const [clients, users, sum] = await Promise.all([ref("clients"), GET("/api/mails/people"), refreshMailBadge()]);
+  const live = F.scope === "actifs";
+  const title = { actifs: "Registre du courrier arrivé", archives: "Archives du courrier", tous: "Historique complet du courrier" }[F.scope];
   view.innerHTML = `
     <div class="page-head"><h1>Courrier arrivé</h1><div class="spacer"></div>
-      <button class="btn no-print" id="m-print">🖨 Imprimer le registre</button>
+      ${live && canEditMail() && sum?.treated_not_archived ? `<button class="btn no-print" id="m-archive-all" title="Classe aux archives tous les courriers à l'étape « Traité »">🗄 Archiver les ${sum.treated_not_archived} traité(s)</button>` : ""}
+      <button class="btn no-print" id="m-print">🖨 Imprimer la liste</button>
       ${canEditMail() ? `<button class="btn primary" id="new-mail">＋ Nouveau courrier arrivé</button>` : ""}</div>
-    ${printHead("Registre du courrier arrivé", "")}
-    <div class="kpis mini">
+    ${printHead(title, "")}
+    <div class="seg wrap scope-tabs no-print" id="m-scope">${MAIL_SCOPES.map(([v, l]) => `<button data-v="${v}" class="${F.scope === v ? "on" : ""}">${l}${v === "archives" && sum ? ` (${sum.archived})` : ""}</button>`).join("")}</div>
+    ${live ? `<div class="kpis mini">
       <div class="kpi" data-quick="ouverts"><div class="label">À traiter</div><div class="value">${sum?.open ?? "—"}</div></div>
       <div class="kpi ${sum?.mine ? "warn" : ""}" data-quick="mes"><div class="label">Mes courriers</div><div class="value">${sum?.mine ?? "—"}</div></div>
       <div class="kpi ${sum?.late ? "alert" : ""}" data-quick="retard"><div class="label">En retard</div><div class="value">${sum?.late ?? "—"}</div></div>
       <div class="kpi" data-quick="RECU"><div class="label">Non attribués</div><div class="value">${sum?.unassigned ?? "—"}</div></div>
       <div class="kpi" data-quick=""><div class="label">Reçus aujourd'hui</div><div class="value">${sum?.today ?? "—"}</div></div>
-    </div>
+    </div>` : `<p class="muted small no-print" style="margin:4px 0 12px">${F.scope === "archives" ? "Courriers classés : ils restent consultables avec tous leurs scans, leur historique et la recherche." : "Tous les courriers enregistrés, en cours et archivés."} Pour retrouver un fichier par date, utilisez l'onglet « Dossier courrier ».</p>`}
     <div class="toolbar">
-      <div class="seg wrap" id="m-quick">${MAIL_QUICK.map(([v, l]) => `<button data-v="${v}" class="${F.quick === v ? "on" : ""}">${l}</button>`).join("")}</div>
-      <input type="search" id="m-q" placeholder="Rechercher : référence, objet, expéditeur, texte…" value="${esc(F.q)}" class="grow-input">
+      ${live ? `<div class="seg wrap" id="m-quick">${MAIL_QUICK.map(([v, l]) => `<button data-v="${v}" class="${F.quick === v ? "on" : ""}">${l}</button>`).join("")}</div>` : ""}
+      <input type="search" id="m-q" placeholder="Rechercher : référence, objet, expéditeur, client, texte…" value="${esc(F.q)}" class="grow-input">
     </div>
-    <details class="filters" ${F.start || F.end || F.client || F.assignee || F.stage ? "open" : ""}><summary>Filtres avancés</summary>
+    <details class="filters" ${F.start || F.end || F.client || F.assignee || F.stage || !live ? "open" : ""}><summary>Filtres avancés</summary>
       <div class="toolbar">
         <label class="inline">Du <input type="date" id="m-start" value="${esc(F.start)}"></label>
         <label class="inline">au <input type="date" id="m-end" value="${esc(F.end)}"></label>
@@ -71,36 +80,83 @@ async function viewCourrier(view) {
         <select id="m-stage"><option value="">Toutes les étapes</option>${MAIL_STAGES.map((s) => `<option value="${s}" ${F.stage === s ? "selected" : ""}>${MAIL_STAGE_LABEL[s]}</option>`).join("")}</select>
         <button class="btn small" id="m-reset">Effacer les filtres</button>
       </div></details>
-    <div class="panel"><div class="panel-head"><h2 id="m-count">…</h2></div><div id="m-list" class="mail-list"></div></div>`;
+    <div class="panel"><div class="panel-head"><h2 id="m-count">…</h2></div><div id="m-list" class="mail-list"></div>
+      <div class="panel-body hidden no-print" id="m-more-box" style="text-align:center"><button class="btn" id="m-more">Afficher les suivants</button></div></div>`;
 
   const load = async () => {
-    const q = new URLSearchParams();
+    const q = new URLSearchParams({ archived: { actifs: "false", archives: "true", tous: "all" }[F.scope], limit: F.limit });
     if (F.q) q.set("q", F.q);
     if (F.start) q.set("start", F.start);
     if (F.end) q.set("end", F.end);
     if (F.client) q.set("client_id", F.client);
     if (F.assignee) q.set("assignee_id", F.assignee);
-    const stage = F.stage || (MAIL_STAGES.includes(F.quick) ? F.quick : "");
+    const stage = F.stage || (live && MAIL_STAGES.includes(F.quick) ? F.quick : "");
     if (stage) q.set("stage", stage);
-    if (["ouverts", "mes", "retard"].includes(F.quick)) q.set("status", F.quick);
+    if (live && ["ouverts", "mes", "retard"].includes(F.quick)) q.set("status", F.quick);
     const res = await GET(`/api/mails?${q}`);
-    $("#m-count").textContent = `${res.total} courrier(s)`;
+    $("#m-count").textContent = `${res.total} courrier(s)${res.total > res.items.length ? ` — ${res.items.length} affichés` : ""}`;
     $("#m-list").innerHTML = res.items.length ? `<div class="mail-row head"><div>Référence</div><div>Objet / expéditeur</div><div>Suivi par</div><div>Progression</div><div></div></div>` + res.items.map(mailRow).join("")
       : `<div class="empty">Aucun courrier ne correspond à la recherche</div>`;
+    $("#m-more-box").classList.toggle("hidden", res.total <= res.items.length);
     const ph = $(".ph-sub", view);
-    if (ph) ph.textContent = [MAIL_QUICK.find(([v]) => v === F.quick)?.[1], F.start && `du ${fmtDate(F.start)}`, F.end && `au ${fmtDate(F.end)}`, F.q && `« ${F.q} »`].filter(Boolean).join(" · ");
+    if (ph) ph.textContent = [live ? MAIL_QUICK.find(([v]) => v === F.quick)?.[1] : "", F.start && `du ${fmtDate(F.start)}`, F.end && `au ${fmtDate(F.end)}`, F.q && `« ${F.q} »`].filter(Boolean).join(" · ");
     bindMailRows(view);
   };
   const setQuick = (v) => { F.quick = v; $$("#m-quick button").forEach((b) => b.classList.toggle("on", b.dataset.v === v)); load(); };
+  $$("#m-scope button").forEach((b) => b.onclick = () => { F.scope = b.dataset.v; F.limit = 200; render(); });
   $$("#m-quick button").forEach((b) => b.onclick = () => setQuick(b.dataset.v));
   $$("[data-quick]", view).forEach((k) => k.onclick = () => setQuick(k.dataset.quick));
-  $("#m-q").oninput = debounce((e) => { F.q = e.target.value.trim(); load(); }, 250);
+  $("#m-q").oninput = debounce((e) => { F.q = e.target.value.trim(); F.limit = 200; load(); }, 250);
   [["m-start", "start"], ["m-end", "end"], ["m-client", "client"], ["m-assignee", "assignee"], ["m-stage", "stage"]]
-    .forEach(([id, k]) => $(`#${id}`).onchange = (e) => { F[k] = e.target.value; load(); });
-  $("#m-reset").onclick = () => { Object.assign(F, { q: "", start: "", end: "", client: "", assignee: "", stage: "" }); render(); };
-  $("#m-print").onclick = () => printPage(`Registre courrier ${iso(new Date())}`);
+    .forEach(([id, k]) => $(`#${id}`).onchange = (e) => { F[k] = e.target.value; F.limit = 200; load(); });
+  $("#m-reset").onclick = () => { Object.assign(F, { q: "", start: "", end: "", client: "", assignee: "", stage: "", limit: 200 }); render(); };
+  $("#m-more").onclick = () => { F.limit += 200; load(); };
+  $("#m-print").onclick = () => printPage(`${title} ${iso(new Date())}`);
   $("#new-mail") && ($("#new-mail").onclick = () => mailForm());
+  $("#m-archive-all") && ($("#m-archive-all").onclick = async () => {
+    if (!(await confirmBox(`Classer aux archives les ${sum.treated_not_archived} courrier(s) à l'étape « Traité » ? Ils restent consultables dans l'onglet Archives.`, "Archiver", "primary"))) return;
+    try { const r = await api("POST", "/api/mails/archive-treated"); toast(`${r.archived} courrier(s) archivé(s)`, "ok"); } catch (e) { toast(e.message, "error"); }
+  });
   await load();
+}
+
+// ====================================================================== Dossier courrier du serveur (année / mois / jour / référence)
+function folderLabel(name, depth) {
+  if (depth === 1 && /^\d{2}$/.test(name)) return `${MONTH_NAMES[Number(name) - 1] || name}`;
+  if (name === "_corbeille") return "🗑 Corbeille (courriers supprimés)";
+  return name;
+}
+
+async function viewMailFolder(view, F) {
+  let data;
+  try { data = await GET(`/api/mails/browse?path=${encodeURIComponent(F.dir || "")}`); }
+  catch (e) { F.dir = ""; data = await GET("/api/mails/browse"); }
+  const depth = data.crumbs.length;
+  const crumbLabel = (c, i) => i === 1 ? folderLabel(c.name, 1) : i === 2 ? `${c.name} ${MONTH_NAMES[Number(data.crumbs[1].name) - 1] || ""}` : c.name;
+  view.innerHTML = `
+    <div class="page-head"><h1>Courrier arrivé</h1><div class="spacer"></div>
+      ${canEditMail() ? `<button class="btn primary" id="new-mail">＋ Nouveau courrier arrivé</button>` : ""}</div>
+    <div class="seg wrap scope-tabs" id="m-scope">${MAIL_SCOPES.map(([v, l]) => `<button data-v="${v}" class="${F.scope === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="panel">
+      <div class="panel-head crumbs"><a data-dir="">📁 courrier</a>${data.crumbs.map((c, i) => ` <span class="muted">›</span> <a data-dir="${esc(c.path)}">${esc(crumbLabel(c, i))}</a>`).join("")}
+        <div class="spacer"></div><span class="muted small num" title="Emplacement sur le serveur">${esc(data.server_path)}</span></div>
+      ${data.mail ? `<div class="panel-body folder-mail"><b class="num">${esc(data.mail.reference)}</b> — ${esc(data.mail.subject)}${data.mail.client_name ? ` · ${esc(data.mail.client_name)}` : ""}
+          ${data.mail.archived ? `<span class="badge none">🗄 Archivé</span>` : `<span class="badge">${esc(MAIL_STAGE_SHORT[data.mail.stage] || "")}</span>`}
+          <button class="btn small" data-mail="${data.mail.id}">Ouvrir la fiche</button></div>` : ""}
+      ${data.folders.length ? `<div class="folder-grid">${data.folders.map((f) => `<a class="folder ${f.mail?.archived ? "arch" : ""}" data-dir="${esc(f.path)}">
+          <span class="f-ico">${f.mail ? "✉" : "📁"}</span>
+          <span class="f-name">${esc(f.mail ? f.name : folderLabel(f.name, depth))}${depth === 2 ? ` <span class="muted small">${MONTH_NAMES[Number(data.crumbs[1].name) - 1] || ""}</span>` : ""}</span>
+          <span class="f-meta small muted">${f.mail ? `${esc(f.mail.subject)}${f.mail.archived ? " · archivé" : ""}` : `${f.mails} courrier(s)`} · ${f.files} fichier(s)</span></a>`).join("")}</div>` : ""}
+      ${data.files.length ? `<div class="gallery folder-files">${data.files.map((f) => `<div class="g-item">
+          <a href="${rawUrl(f.path)}" target="_blank" rel="noopener">${/^image\/(jpeg|png|webp)/.test(f.mime) ? `<img loading="lazy" src="${rawUrl(f.path)}" alt="${esc(f.name)}">` : `<div class="pdf-tile">${f.name.endsWith(".txt") ? "TXT" : f.name.endsWith(".pdf") ? "PDF" : "Fichier"}</div>`}</a>
+          <div class="g-cap small"><span title="${esc(f.name)} · ${esc(f.modified)}">${esc(f.name)}</span><span class="muted">${fmtSize(f.size)}</span><a href="${rawUrl(f.path, true)}" title="Télécharger">⬇</a></div></div>`).join("")}</div>` : ""}
+      ${!data.folders.length && !data.files.length ? `<div class="empty">Dossier vide</div>` : ""}
+    </div>
+    <p class="muted small">Le courrier est rangé sur le serveur par <b>année › mois › jour › référence</b>. Pour chercher par objet, client ou texte, utilisez l'onglet « Tout l'historique ».</p>`;
+  $$("#m-scope button").forEach((b) => b.onclick = () => { F.scope = b.dataset.v; render(); });
+  $$("[data-dir]", view).forEach((a) => a.onclick = (e) => { e.preventDefault(); F.dir = a.dataset.dir; render(); });
+  $("#new-mail") && ($("#new-mail").onclick = () => mailForm());
+  bindMailRows(view);
 }
 
 // ====================================================================== Préparation des scans (téléphone)
@@ -262,21 +318,26 @@ async function openMail(id) {
   const m = await GET(`/api/mails/${id}`);
   const edit = canEditMail();
   const btns = [];
+  const archived = !!m.archived;
   if (can.admin()) {
     btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
       if (!(await confirmBox(`Supprimer le courrier ${m.reference} ? Les scans seront déplacés dans la corbeille du dossier courrier.`, "Supprimer"))) return false;
       await api("DELETE", `/api/mails/${id}`); toast("Courrier supprimé", "ok"); } });
-    btns.push({ label: m.archived ? "Désarchiver" : "Archiver", left: true, action: async () => { await api("POST", `/api/mails/${id}/archive?archived=${!m.archived}`); toast("Fait", "ok"); } });
   }
-  if (edit) btns.push({ label: "Modifier", cls: "primary", action: () => { mailForm(m); } });
+  if (edit && (archived || m.stage === "TRAITE" || can.admin())) {
+    btns.push({ label: archived ? "Sortir des archives" : "🗄 Archiver", left: true, action: async () => {
+      await api("POST", `/api/mails/${id}/archive?archived=${!archived}`); toast(archived ? "Courrier sorti des archives" : "Courrier archivé", "ok"); } });
+  }
+  btns.push({ label: "📁 Dossier", left: true, action: () => { S.mailFilters = { ...(S.mailFilters || {}), scope: "dossier", dir: m.folder, limit: 200, quick: S.mailFilters?.quick ?? "ouverts" }; go("#/courrier"); } });
+  if (edit && !archived) btns.push({ label: "Modifier", cls: "primary", action: () => { mailForm(m); } });
   else btns.push({ label: "Fermer" });
   const idx = MAIL_STAGES.indexOf(m.stage);
   const md = modal({
     title: `${m.reference} — ${m.subject}`, wide: true, buttons: btns,
-    body: `<div class="mail-head">${m.priority === "URGENTE" ? `<span class="badge error">Urgent</span>` : ""}<span class="badge ${m.alert.level}">${esc(m.alert.label)}</span>
+    body: `${archived ? `<div class="archive-banner">🗄 Courrier archivé le ${fmtDateTime(m.archived_at)}${m.archived_by ? ` par ${esc(m.archived_by)}` : ""} — consultation seule. « Sortir des archives » pour le reprendre.</div>` : ""}<div class="mail-head">${m.priority === "URGENTE" ? `<span class="badge error">Urgent</span>` : ""}<span class="badge ${m.alert.level}">${esc(m.alert.label)}</span>
         <span class="badge">${esc(MAIL_STAGE_LABEL[m.stage])}</span>${m.source_type === "TEXTE" ? `<span class="badge">📝 Texte collé</span>` : ""}</div>
       ${mailProgress(m)}
-      ${edit ? `<div class="stage-bar"><span class="small muted">Passer à l'étape :</span>${MAIL_STAGES.map((s, i) => `<button class="btn small ${i === idx ? "primary" : ""}" data-mstage="${s}" ${i === idx ? "disabled" : ""}>${MAIL_STAGE_SHORT[s]}</button>`).join("")}
+      ${edit && !archived ? `<div class="stage-bar"><span class="small muted">Passer à l'étape :</span>${MAIL_STAGES.map((s, i) => `<button class="btn small ${i === idx ? "primary" : ""}" data-mstage="${s}" ${i === idx ? "disabled" : ""}>${MAIL_STAGE_SHORT[s]}</button>`).join("")}
         <input id="mstage-comment" placeholder="Commentaire (ex. réponse envoyée, devis transmis…)"></div>` : ""}
       <div class="detail-grid two">
         <dl class="props">
@@ -300,8 +361,8 @@ async function openMail(id) {
       <div class="gallery">${m.files.map((f) => `<div class="g-item">
           <a href="${fileUrl(f)}" target="_blank" rel="noopener">${isImage(f) ? `<img loading="lazy" src="${fileUrl(f)}" alt="${esc(f.original_name)}">` : `<div class="pdf-tile">${f.path.endsWith(".txt") ? "TXT" : f.mime.includes("pdf") ? "PDF" : "Fichier"}</div>`}</a>
           <div class="g-cap small"><span>${esc(f.path.split("/").pop())}</span><a href="${fileUrl(f, true)}" title="Télécharger">⬇</a>
-          ${edit && !f.path.endsWith(".txt") && (can.admin() || m.created_by === S.user.id) ? `<button class="linklike" data-rmfile="${f.id}" title="Retirer ce scan">✕</button>` : ""}</div></div>`).join("") || `<div class="muted small">Aucun scan.</div>`}</div>
-      ${edit ? `<div id="add-scan" class="scan-box" style="margin-top:10px"></div><button class="btn hidden" id="send-scan">Envoyer les pages ajoutées</button>
+          ${edit && !archived && !f.path.endsWith(".txt") && (can.admin() || m.created_by === S.user.id) ? `<button class="linklike" data-rmfile="${f.id}" title="Retirer ce scan">✕</button>` : ""}</div></div>`).join("") || `<div class="muted small">Aucun scan.</div>`}</div>
+      ${edit && !archived ? `<div id="add-scan" class="scan-box" style="margin-top:10px"></div><button class="btn hidden" id="send-scan">Envoyer les pages ajoutées</button>
         <div class="upload-progress hidden"><div class="bar"><span></span></div></div>` : ""}
       <h3 style="margin-top:14px">Historique du traitement</h3>
       <ul class="timeline">${m.history.map((h) => `<li><b>${h.from_stage === h.to_stage ? "Note" : esc(MAIL_STAGE_LABEL[h.to_stage])}</b> — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
@@ -316,7 +377,7 @@ async function openMail(id) {
         if (!(await confirmBox("Retirer ce scan du courrier ?", "Retirer"))) return;
         try { await api("DELETE", `/api/mails/${id}/files/${b.dataset.rmfile}`); close(); openMail(id); } catch (e) { toast(e.message, "error"); }
       });
-      if (edit) {
+      if (edit && !archived) {
         const zone = scanZone($("#add-scan", el));
         const send = $("#send-scan", el);
         const watch = new MutationObserver(() => send.classList.toggle("hidden", !zone.pages().length));
@@ -336,7 +397,7 @@ async function openMail(id) {
 /** Bloc « courriers liés » (fiche spot, fiche client, tableau de bord). */
 async function linkedMails(container, params, emptyText = "Aucun courrier lié") {
   try {
-    const res = await GET(`/api/mails?${new URLSearchParams(params)}`);
+    const res = await GET(`/api/mails?${new URLSearchParams({ archived: "all", ...params })}`);
     container.innerHTML = res.items.length ? `<div class="mail-list compact">${res.items.map(mailRow).join("")}</div>` : `<div class="muted small">${emptyText}</div>`;
     bindMailRows(container);
     return res;
