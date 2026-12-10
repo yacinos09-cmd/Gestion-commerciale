@@ -132,16 +132,24 @@ def seed_demo() -> bool:
                          (pid, lang, req, rec, (t.isoformat() + " 10:00:00") if rec else None, "Studio A" if rec else ""))
         # Courrier arrivé : quelques courriers scannés et un texte collé, à différentes étapes
         mails = [
-            ("CR-{y}-0001", d(-5), "Banque Horizon", cids[0], "Bon de commande — prolongation campagne habitat",
+            ("CR-{y}-0001", d(-41), "Banque Horizon", cids[0], "Contrat annuel d'espace publicitaire 2026",
+             "Contrat signé, à classer.", "SCAN", "", "NORMALE", "TRAITE", "regie", d(-35), kids[0]),
+            ("CR-{y}-0002", d(-26), "TeleMobile", cids[1], "Facture de diffusion — octobre",
+             "Facture payée le 15.", "SCAN", "", "NORMALE", "TRAITE", "ahmed", d(-20), kids[1]),
+            ("CR-{y}-0003", d(-12), "Association des radios", None, "Calendrier des écrans du Ramadan",
+             "Information transmise à la programmation.", "TEXTE",
+             "Le calendrier des écrans spéciaux est joint. Merci de confirmer vos réservations avant la fin du mois.",
+             "NORMALE", "TRAITE", "prod", d(-8), None),
+            ("CR-{y}-0004", d(-5), "Banque Horizon", cids[0], "Bon de commande — prolongation campagne habitat",
              "Commande de 4 semaines supplémentaires en TV.", "SCAN", "", "URGENTE", "TRAITE", "regie", d(-2), kids[0]),
-            ("CR-{y}-0002", d(-3), "TeleMobile", cids[1], "Demande de visuels pour le spot 5G",
+            ("CR-{y}-0005", d(-3), "TeleMobile", cids[1], "Demande de visuels pour le spot 5G",
              "Le client demande une nouvelle version avec le logo 2027.", "SCAN", "", "NORMALE", "EN_COURS", "prod", d(1), kids[1]),
-            ("CR-{y}-0003", d(-1), "Ministère de la Santé", cids[4], "Validation du message de vaccination",
+            ("CR-{y}-0006", d(-1), "Ministère de la Santé", cids[4], "Validation du message de vaccination",
              "Retour du ministère sur le script, à intégrer avant tournage.", "TEXTE",
              "Madame, Monsieur,\n\nNous validons le script du message de sensibilisation sous réserve de remplacer "
              "la dernière phrase par la mention officielle du ministère.\n\nCordialement,\nService communication",
              "URGENTE", "ATTRIBUE", "prod", d(0), kids[4]),
-            ("CR-{y}-0004", d(0), "Hôtel Kempinski", None, "Invitation — soirée des annonceurs",
+            ("CR-{y}-0007", d(0), "Hôtel Kempinski", None, "Invitation — soirée des annonceurs",
              "Invitation pour la direction commerciale.", "SCAN", "", "NORMALE", "RECU", None, None, None),
         ]
         stages = ["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]
@@ -154,6 +162,9 @@ def seed_demo() -> bool:
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                 (ref, day, sender, cl, subject, desc, src, text, prio, stage, uid.get(who) if who else None, due, camp, folder))
             mid = cur.lastrowid
+            if ref.endswith(("0001", "0002", "0003")):  # anciens courriers traités : classés aux archives
+                conn.execute("UPDATE mails SET archived = 1, archived_at = ?, archived_by = 'Administrateur' WHERE id = ?",
+                             (f"{d(-5) if ref.endswith('0003') else d(-15)} 17:30:00", mid))
             for st in stages[: stages.index(stage) + 1]:
                 conn.execute("INSERT INTO mail_history(mail_id, user_id, from_stage, to_stage, comment) VALUES (?,1,NULL,?,?)",
                              (mid, st, "Import démo"))

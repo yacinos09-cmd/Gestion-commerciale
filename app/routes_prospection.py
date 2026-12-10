@@ -51,6 +51,17 @@ def _check_owner(v: dict[str, Any], user: dict) -> None:
         raise HTTPException(403, "Seul le commercial concerné (ou un administrateur) peut modifier ce rendez-vous")
 
 
+def _fd(s: Optional[str]) -> str:
+    d = logic.parse_date(s)
+    return d.strftime("%d/%m/%Y") if d else "—"
+
+
+def _hist(conn: sqlite3.Connection, visit_id: int, user: dict, action: str, details: str = "") -> None:
+    """Historique du rendez-vous : rien n'est perdu quand on reporte, annule ou corrige un compte rendu."""
+    conn.execute("INSERT INTO visit_history(visit_id, user_id, action, details) VALUES (?,?,?,?)",
+                 (visit_id, user["id"], action, details[:2000]))
+
+
 def _done(conn: sqlite3.Connection, user: dict, action: str, visit_id: int, details: str) -> None:
     audit(conn, user, action, "prospection", visit_id, details)
     conn.commit()
@@ -74,14 +85,17 @@ def _check_client(conn: sqlite3.Connection, client_id: Optional[int]) -> None:
 @router.get("/commercials")
 def commercials(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)) -> list[dict[str, Any]]:
     """Commerciaux (et administrateurs) avec leur couleur, pour la légende du planning."""
+    # Les anciens commerciaux (désactivés) restent listés s'ils ont des rendez-vous : leur historique reste consultable.
     return rows(conn.execute(
-        "SELECT id, username, full_name, role, color FROM users WHERE active = 1 AND role IN ('commercial','admin')"
-        " ORDER BY role = 'admin', full_name COLLATE NOCASE"))
+        "SELECT id, username, full_name, role, color, active FROM users"
+        " WHERE (active = 1 AND role IN ('commercial','admin'))"
+        "    OR id IN (SELECT DISTINCT user_id FROM prospect_visits)"
+        " ORDER BY active DESC, role = 'admin', full_name COLLATE NOCASE"))
 
 
 @router.get("/visits")
 def list_visits(start: Optional[date] = None, end: Optional[date] = None, user_id: Optional[int] = None,
-                result: Optional[str] = None, status: Optional[str] = None, _: dict = Depends(ANY_ROLE),
+                result: Optional[str] = None, status: Optional[str] = None, q: str = "", _: dict = Depends(ANY_ROLE),
                 conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     start = start or logic.today() - timedelta(days=logic.today().weekday())
     end = end or start + timedelta(days=6)
@@ -100,6 +114,11 @@ def list_visits(start: Optional[date] = None, end: Optional[date] = None, user_i
     if status in config.VISIT_STATUSES:
         sql += " AND v.status = ?"
         params.append(status)
+    if q.strip():  # recherche dans tout l'historique : client, prospect, contact, objet, compte rendu, suite
+        like = f"%{q.strip()}%"
+        sql += (" AND (cl.name LIKE ? OR v.prospect_name LIKE ? OR v.contact_name LIKE ? OR v.objective LIKE ?"
+                " OR v.summary LIKE ? OR v.next_step LIKE ? OR v.location LIKE ?)")
+        params += [like] * 7
     visits = [_enrich(v) for v in rows(conn.execute(sql + " ORDER BY v.visit_date, v.visit_time = '', v.visit_time", params))]
 
     stats: dict[int, dict[str, Any]] = {}
@@ -120,7 +139,11 @@ def list_visits(start: Optional[date] = None, end: Optional[date] = None, user_i
 
 @router.get("/visits/{visit_id}")
 def get_visit(visit_id: int, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
-    return _get(conn, visit_id)
+    v = _get(conn, visit_id)
+    v["history"] = rows(conn.execute(
+        "SELECT h.*, u.full_name, u.username FROM visit_history h LEFT JOIN users u ON u.id = h.user_id"
+        " WHERE h.visit_id = ? ORDER BY h.id DESC", (visit_id,)))
+    return v
 
 
 @router.post("/visits", status_code=201)
@@ -134,6 +157,9 @@ def create_visit(data: VisitIn, user: dict = Depends(COMMERCIAL), conn: sqlite3.
         (owner, data.client_id, "" if data.client_id else data.prospect_name.strip(), data.contact_name, data.phone,
          _ds(data.visit_date), data.visit_time, data.location, data.objective, status))
     v = _get(conn, cur.lastrowid)
+    _hist(conn, cur.lastrowid, user, "Rendez-vous planifié",
+          f"{v['target']} le {_fd(v['visit_date'])}{' à ' + v['visit_time'] if v['visit_time'] else ''}"
+          f"{' (pour ' + v['commercial'] + ')' if owner != user['id'] else ''}")
     _done(conn, user, "création", cur.lastrowid, f"{v['target']} le {data.visit_date.isoformat()}")
     return v
 
@@ -155,8 +181,28 @@ def update_visit(visit_id: int, data: VisitIn, user: dict = Depends(COMMERCIAL),
         " visit_time=?, location=?, objective=?, status=?, updated_at=datetime('now','localtime') WHERE id=?",
         (owner, data.client_id, "" if data.client_id else data.prospect_name.strip(), data.contact_name, data.phone,
          _ds(data.visit_date), data.visit_time, data.location, data.objective, status, visit_id))
+    nv = _get(conn, visit_id)
+    changes: list[tuple[str, str]] = []
+    if (v["visit_date"], v["visit_time"]) != (nv["visit_date"], nv["visit_time"]):
+        changes.append(("Rendez-vous déplacé", f"du {_fd(v['visit_date'])} {v['visit_time']} au "
+                                               f"{_fd(nv['visit_date'])} {nv['visit_time']}".replace("  ", " ").strip()))
+    if v["status"] != nv["status"]:
+        label = {"ANNULEE": "Rendez-vous annulé", "PREVUE": "Rendez-vous rétabli", "REALISEE": "Marqué réalisé"}[nv["status"]]
+        lost = (f"compte rendu retiré : {config.VISIT_RESULT_LABELS.get(v['result'], '')} — {v['summary']}"
+                if v["result"] and nv["status"] != "REALISEE" else "")
+        changes.append((label, lost))
+    if v["target"] != nv["target"]:
+        changes.append(("Client / prospect changé", f"{v['target']} → {nv['target']}"))
+    if v["user_id"] != nv["user_id"]:
+        changes.append(("Commercial changé", f"{v['commercial']} → {nv['commercial']}"))
+    if v["objective"] != nv["objective"]:
+        changes.append(("Objet modifié", f"ancien : {v['objective'] or '—'}"))
+    if (v["contact_name"], v["phone"], v["location"]) != (nv["contact_name"], nv["phone"], nv["location"]):
+        changes.append(("Contact / lieu modifiés", f"ancien : {v['contact_name'] or '—'} · {v['phone'] or '—'} · {v['location'] or '—'}"))
+    for action, details in changes:
+        _hist(conn, visit_id, user, action, details)
     _done(conn, user, "modification", visit_id, v["target"])
-    return _get(conn, visit_id)
+    return nv
 
 
 @router.post("/visits/{visit_id}/report")
@@ -168,6 +214,14 @@ def report_visit(visit_id: int, data: VisitReportIn, user: dict = Depends(COMMER
         "UPDATE prospect_visits SET status='REALISEE', result=?, summary=?, next_step=?, follow_up_date=?,"
         " updated_at=datetime('now','localtime') WHERE id=?",
         (data.result, data.summary.strip(), data.next_step, _ds(data.follow_up_date), visit_id))
+    details = f"{config.VISIT_RESULT_LABELS[data.result]} — {data.summary.strip()}"
+    if data.next_step:
+        details += f" · Suite : {data.next_step}"
+    if v["result"]:  # compte rendu corrigé : on garde la version précédente dans l'historique
+        _hist(conn, visit_id, user, "Compte rendu modifié",
+              details + f"  [avant : {config.VISIT_RESULT_LABELS[v['result']]} — {v['summary']}]")
+    else:
+        _hist(conn, visit_id, user, "Compte rendu saisi", details)
     _done(conn, user, "compte rendu", visit_id, f"{v['target']} : {config.VISIT_RESULT_LABELS[data.result]}")
     return _get(conn, visit_id)
 
@@ -186,6 +240,7 @@ def visit_to_client(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlit
     conn.execute("UPDATE prospect_visits SET client_id = ?, prospect_name = '' WHERE client_id IS NULL"
                  " AND prospect_name = ? COLLATE NOCASE", (cur.lastrowid, v["prospect_name"]))
     audit(conn, user, "création", "client", cur.lastrowid, f"{v['prospect_name']} (depuis la prospection)")
+    _hist(conn, visit_id, user, "Prospect devenu client", v["prospect_name"])
     _done(conn, user, "conversion", visit_id, v["prospect_name"])
     hub.notify("clients", user.get("full_name") or user["username"])
     return _get(conn, visit_id)
@@ -195,6 +250,11 @@ def visit_to_client(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlit
 def delete_visit(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
     v = _get(conn, visit_id)
     _check_owner(v, user)
+    # Le planning garde l'historique : un rendez-vous passé ou avec compte rendu ne se supprime pas, on l'annule.
+    passed = (logic.parse_date(v["visit_date"]) or logic.today()) < logic.today()
+    if user["role"] != "admin" and (v["result"] or passed or v["status"] != "PREVUE"):
+        raise HTTPException(409, "Ce rendez-vous fait partie de l'historique : il ne peut pas être supprimé. "
+                                 "Utilisez « Modifier » → statut « Annulée » si besoin.")
     conn.execute("DELETE FROM prospect_visits WHERE id = ?", (visit_id,))
     _done(conn, user, "suppression", visit_id, v["target"])
     return {"ok": True}
