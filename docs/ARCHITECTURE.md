@@ -7,7 +7,7 @@
  ┌──────────────────────────────────────────────────────────┐
  │                                                          │
  │   POSTE SERVEUR (Windows ou macOS)                       │
- │   ┌───────────────────────────────────────────────┐     │
+ │   ┌────────────────────────────────────────────────┐     │
  │   │ RegieMedia (exécutable unique ou Python)       │     │
  │   │  ├─ Serveur web Uvicorn  (0.0.0.0:8000)        │     │
  │   │  ├─ API REST FastAPI     (/api/...)            │     │
@@ -15,7 +15,7 @@
  │   │  ├─ Interface web        (/ fichiers statiques)│     │
  │   │  └─ SQLite en mode WAL   (data/regie.db)       │     │
  │   │       + sauvegardes auto (data/backups/)       │     │
- │   └───────────────────────────────────────────────┘     │
+ │   └────────────────────────────────────────────────┘     │
  │          ▲             ▲              ▲                  │
  │   http://IP-serveur:8000 (navigateur Chrome/Edge/Safari) │
  │   Poste Régie (Win)  Poste Prod (Mac)  Direction (Win)   │
