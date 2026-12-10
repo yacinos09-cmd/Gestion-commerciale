@@ -204,32 +204,29 @@ def save_voiceovers(conn: sqlite3.Connection, prod_id: int, items: list[Any], by
 
 # ---------------------------------------------------------------- Planning
 
-def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str | None = None,
-                   client_id: int | None = None) -> dict[str, Any]:
-    if end < start:
-        start, end = end, start
-    if (end - start).days > 92:
-        end = start + timedelta(days=92)
-
-    slot_sql = "SELECT * FROM slots WHERE active = 1"
-    params: list[Any] = []
-    if media:
-        slot_sql += " AND media = ?"
-        params.append(media)
-    slots = rows(conn.execute(slot_sql + " ORDER BY media DESC, sort_order, start_time", params))
-
-    sql = SPOT_SELECT + " WHERE s.archived = 0 AND s.start_date <= ? AND s.end_date >= ? AND s.status != 'TERMINE'"
-    p2: list[Any] = [end.isoformat(), start.isoformat()]
+def _spot_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[dict[str, Any]], *,
+                media: str | None = None, client_id: int | None = None, include_archived: bool = False,
+                include_ended: bool = False, spot_id: int | None = None
+                ) -> tuple[list[dict[str, Any]], dict[tuple[str, int], list[dict[str, Any]]]]:
+    """Calcule, à partir des spots actuels, ce qui est programmé chaque jour sur chaque écran."""
+    sql = SPOT_SELECT + " WHERE s.start_date <= ? AND s.end_date >= ?"
+    params: list[Any] = [end.isoformat(), start.isoformat()]
+    if not include_archived:
+        sql += " AND s.archived = 0"
+    if not include_ended:
+        sql += " AND s.status != 'TERMINE'"
     if media:
         sql += " AND s.media = ?"
-        p2.append(media)
+        params.append(media)
     if client_id:
         sql += " AND c.client_id = ?"
-        p2.append(client_id)
-    spots = enrich_spots(conn, rows(conn.execute(sql, p2)))
-
-    days = [(start + timedelta(days=i)) for i in range((end - start).days + 1)]
+        params.append(client_id)
+    if spot_id:
+        sql += " AND s.id = ?"
+        params.append(spot_id)
+    spots = enrich_spots(conn, rows(conn.execute(sql, params)))
     slot_ids = {s["id"] for s in slots}
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     cells: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
     for sp in spots:
         s_start, s_end = parse_date(sp["start_date"]), parse_date(sp["end_date"])
@@ -244,28 +241,187 @@ def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str 
                     continue
                 cells[(d.isoformat(), pl["slot_id"])].append({
                     "spot_id": sp["id"], "title": sp["title"], "reference": sp["reference"],
-                    "client_name": sp["client_name"], "duration_sec": sp["duration_sec"],
+                    "client_id": sp["client_id"], "client_name": sp["client_name"],
+                    "campaign_name": sp["campaign_name"], "duration_sec": sp["duration_sec"],
                     "passages": pl["passages_per_day"], "status": sp["effective_status"],
                     "has_error": any(i["level"] == "error" for i in sp["issues"]),
                 })
+    return spots, cells
 
-    cap = {s["id"]: s["capacity_sec"] for s in slots}
-    entries = []
-    overloads = []
+
+def _write_log(conn: sqlite3.Connection, cells: dict[tuple[str, int], list[dict[str, Any]]],
+               slots: dict[int, dict[str, Any]]) -> None:
+    conn.executemany(
+        "INSERT INTO diffusion_log(day, slot_id, slot_name, slot_media, slot_category, slot_start, slot_end, slot_order,"
+        " capacity_sec, spot_id, title, reference, client_id, client_name, campaign_name, duration_sec, passages, status)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [(d, sid, slots[sid]["name"], slots[sid]["media"], slots[sid]["category"], slots[sid]["start_time"] or "",
+          slots[sid]["end_time"] or "", slots[sid]["sort_order"], slots[sid]["capacity_sec"], it["spot_id"], it["title"],
+          it["reference"] or "", it["client_id"], it["client_name"], it["campaign_name"], it["duration_sec"],
+          it["passages"], it["status"])
+         for (d, sid), items in cells.items() for it in items])
+
+
+def freeze_history(conn: sqlite3.Connection, upto: date | None = None) -> int:
+    """Fige dans l'historique (diffusion_log) tous les jours passés pas encore figés.
+
+    Appelé à chaque consultation du planning et avant toute modification d'un spot ou d'un créneau :
+    les jours passés gardent ainsi ce qui était programmé, même si le spot est ensuite modifié,
+    archivé ou supprimé. Renvoie le nombre de jours figés."""
+    upto = upto or today() - timedelta(days=1)
+    first, last = (parse_date(x) for x in conn.execute("SELECT MIN(day), MAX(day) FROM diffusion_days").fetchone())
+    oldest = parse_date(conn.execute("SELECT MIN(start_date) FROM spots").fetchone()[0])
+    ranges: list[tuple[date, date, bool]] = []  # (début, fin, reconstitution)
+    if last is None:
+        # première fois : on reconstitue le passé à partir des spots existants (archivés et terminés compris)
+        if oldest and oldest <= upto:
+            ranges.append((oldest, upto, True))
+    else:
+        if oldest and oldest < first:  # spot saisi après coup, antérieur à tout l'historique
+            ranges.append((oldest, min(first - timedelta(days=1), upto), True))
+        if last < upto:
+            ranges.append((last + timedelta(days=1), upto, False))
+    if not ranges:
+        return 0
+    all_slots = rows(conn.execute("SELECT * FROM slots"))
+    by_id = {s["id"]: s for s in all_slots}
+    n = 0
+    for start, end, backfill in ranges:
+        cur = start
+        while cur <= end:
+            stop = min(cur + timedelta(days=91), end)
+            _, cells = _spot_cells(conn, cur, stop, all_slots, include_archived=backfill, include_ended=backfill)
+            _write_log(conn, cells, by_id)
+            conn.executemany("INSERT OR IGNORE INTO diffusion_days(day) VALUES (?)",
+                             [((cur + timedelta(days=i)).isoformat(),) for i in range((stop - cur).days + 1)])
+            n += (stop - cur).days + 1
+            cur = stop + timedelta(days=1)
+    conn.commit()
+    return n
+
+
+def add_spot_to_history(conn: sqlite3.Connection, spot_id: int) -> None:
+    """Spot saisi après coup avec des dates passées : on l'ajoute aux jours déjà figés."""
+    first, last = (parse_date(x) for x in conn.execute("SELECT MIN(day), MAX(day) FROM diffusion_days").fetchone())
+    sp = conn.execute("SELECT start_date FROM spots WHERE id = ?", (spot_id,)).fetchone()
+    if not last or not sp or (parse_date(sp[0]) or last) > last:
+        return  # jours encore non figés : ils le seront au prochain passage de freeze_history
+    all_slots = rows(conn.execute("SELECT * FROM slots"))
+    start = max(parse_date(sp[0]), first)
+    conn.execute("DELETE FROM diffusion_log WHERE spot_id = ? AND day BETWEEN ? AND ?",
+                 (spot_id, start.isoformat(), last.isoformat()))
+    _, cells = _spot_cells(conn, start, last, all_slots, spot_id=spot_id)
+    _write_log(conn, cells, {s["id"]: s for s in all_slots})
+
+
+def rebuild_history(conn: sqlite3.Connection, start: date, end: date) -> int:
+    """Recalcule l'historique d'une période passée à partir des spots actuels (correction d'erreur de saisie)."""
+    end = min(end, today() - timedelta(days=1))
+    if end < start:
+        return 0
+    freeze_history(conn)
+    conn.execute("DELETE FROM diffusion_log WHERE day BETWEEN ? AND ?", (start.isoformat(), end.isoformat()))
+    all_slots = rows(conn.execute("SELECT * FROM slots"))
+    cur, n = start, 0
+    while cur <= end:
+        stop = min(cur + timedelta(days=91), end)
+        _, cells = _spot_cells(conn, cur, stop, all_slots, include_archived=True)
+        _write_log(conn, cells, {s["id"]: s for s in all_slots})
+        conn.executemany("INSERT OR IGNORE INTO diffusion_days(day) VALUES (?)",
+                         [((cur + timedelta(days=i)).isoformat(),) for i in range((stop - cur).days + 1)])
+        n += (stop - cur).days + 1
+        cur = stop + timedelta(days=1)
+    conn.commit()
+    return n
+
+
+def spot_history(conn: sqlite3.Connection, spot_id: int) -> dict[str, Any]:
+    r = conn.execute("SELECT COUNT(DISTINCT day), COALESCE(SUM(passages), 0), MIN(day), MAX(day)"
+                     " FROM diffusion_log WHERE spot_id = ?", (spot_id,)).fetchone()
+    return {"days": r[0], "passages": r[1], "first": r[2], "last": r[3]}
+
+
+def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str | None = None,
+                   client_id: int | None = None) -> dict[str, Any]:
+    """Planning d'une période : les jours passés viennent de l'historique figé, les autres du calcul en direct."""
+    if end < start:
+        start, end = end, start
+    if (end - start).days > 92:
+        end = start + timedelta(days=92)
+    freeze_history(conn)
+    ref = today()
+
+    slot_sql = "SELECT * FROM slots WHERE active = 1"
+    params: list[Any] = []
+    if media:
+        slot_sql += " AND media = ?"
+        params.append(media)
+    slots = rows(conn.execute(slot_sql + " ORDER BY media DESC, sort_order, start_time", params))
+
+    # 1) jours passés : historique figé
+    cells: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
+    cap: dict[tuple[str, int], int] = {}
+    hist_end = min(end, ref - timedelta(days=1))
+    frozen: list[str] = []
+    if start <= hist_end:
+        frozen = [r[0] for r in conn.execute("SELECT day FROM diffusion_days WHERE day BETWEEN ? AND ?",
+                                             (start.isoformat(), hist_end.isoformat()))]
+        hsql = "SELECT * FROM diffusion_log WHERE day BETWEEN ? AND ?"
+        hp: list[Any] = [start.isoformat(), hist_end.isoformat()]
+        if media:
+            hsql += " AND slot_media = ?"
+            hp.append(media)
+        if client_id:
+            hsql += " AND client_id = ?"
+            hp.append(client_id)
+        existing = {s["id"] for s in slots}
+        current = {s["id"]: s for s in rows(conn.execute("SELECT * FROM slots"))}
+        for h in rows(conn.execute(hsql + " ORDER BY id", hp)):
+            if h["slot_id"] not in existing:  # écran désactivé ou supprimé depuis : on l'affiche quand même
+                cur_slot = current.get(h["slot_id"])
+                slots.append({"id": h["slot_id"], "media": h["slot_media"], "category": h["slot_category"],
+                              "name": h["slot_name"], "start_time": h["slot_start"], "end_time": h["slot_end"],
+                              "capacity_sec": h["capacity_sec"], "sort_order": h["slot_order"],
+                              "active": cur_slot["active"] if cur_slot else 0, "history_only": True})
+                existing.add(h["slot_id"])
+            cells[(h["day"], h["slot_id"])].append({
+                "spot_id": h["spot_id"], "title": h["title"], "reference": h["reference"],
+                "client_name": h["client_name"], "duration_sec": h["duration_sec"], "passages": h["passages"],
+                "status": "HISTORIQUE", "has_error": False, "history": True})
+            cap[(h["day"], h["slot_id"])] = h["capacity_sec"]
+        slots.sort(key=lambda s: (s["media"] != "TV", s["sort_order"], s["start_time"] or ""))
+    frozen_set = set(frozen)
+
+    # 2) aujourd'hui et la suite (ou jours passés pas encore figés) : calcul en direct
+    live_start = start
+    while live_start <= end and live_start.isoformat() in frozen_set:
+        live_start += timedelta(days=1)
+    spots: list[dict[str, Any]] = []
+    if live_start <= end:
+        spots, live = _spot_cells(conn, live_start, end, [s for s in slots if not s.get("history_only")],
+                                  media=media, client_id=client_id)
+        for k, items in live.items():
+            if k[0] not in frozen_set:
+                cells[k].extend(items)
+
+    days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
+    slot_cap = {s["id"]: s["capacity_sec"] for s in slots}
+    entries, overloads = [], []
     for (d, slot_id), items in sorted(cells.items()):
+        c = cap.get((d, slot_id), slot_cap.get(slot_id, 0))
         used = sum(i["duration_sec"] * i["passages"] for i in items)
         entries.append({"date": d, "slot_id": slot_id, "items": items, "used_sec": used,
-                        "capacity_sec": cap.get(slot_id, 0), "overload": used > cap.get(slot_id, 0)})
-        if used > cap.get(slot_id, 0):
-            overloads.append({"date": d, "slot_id": slot_id, "used_sec": used, "capacity_sec": cap[slot_id]})
+                        "capacity_sec": c, "overload": used > c, "history": d in frozen_set})
+        if used > c:
+            overloads.append({"date": d, "slot_id": slot_id, "used_sec": used, "capacity_sec": c})
 
     spot_issues_list = [
         {"spot_id": s["id"], "title": s["title"], "client_name": s["client_name"], **i}
         for s in spots for i in s["issues"]
     ]
     return {
-        "start": start.isoformat(), "end": end.isoformat(),
-        "days": [d.isoformat() for d in days],
+        "start": start.isoformat(), "end": end.isoformat(), "today": ref.isoformat(),
+        "days": days, "history_days": sorted(frozen_set),
         "slots": slots, "entries": entries,
         "overloads": overloads, "issues": spot_issues_list,
     }

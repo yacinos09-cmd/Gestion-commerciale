@@ -9,7 +9,7 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -193,6 +193,8 @@ CREATE TABLE IF NOT EXISTS mails (
     folder TEXT NOT NULL DEFAULT '',
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     archived INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT,
+    archived_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -218,6 +220,49 @@ CREATE TABLE IF NOT EXISTS mail_history (
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+-- Historique figé du planning de diffusion : une ligne par jour passé, écran et spot.
+-- Les colonnes recopient les noms (spot, client, écran) pour rester lisibles même après
+-- modification, archivage ou suppression du spot ou du créneau.
+CREATE TABLE IF NOT EXISTS diffusion_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    day TEXT NOT NULL,
+    slot_id INTEGER NOT NULL,
+    slot_name TEXT NOT NULL DEFAULT '',
+    slot_media TEXT NOT NULL DEFAULT '',
+    slot_category TEXT NOT NULL DEFAULT '',
+    slot_start TEXT NOT NULL DEFAULT '',
+    slot_end TEXT NOT NULL DEFAULT '',
+    slot_order INTEGER NOT NULL DEFAULT 0,
+    capacity_sec INTEGER NOT NULL DEFAULT 0,
+    spot_id INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    reference TEXT NOT NULL DEFAULT '',
+    client_id INTEGER,
+    client_name TEXT NOT NULL DEFAULT '',
+    campaign_name TEXT NOT NULL DEFAULT '',
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    passages INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS diffusion_days (
+    day TEXT PRIMARY KEY,
+    frozen_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+-- Historique des rendez-vous de prospection (création, report de date, compte rendu, annulation…)
+CREATE TABLE IF NOT EXISTS visit_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    visit_id INTEGER NOT NULL REFERENCES prospect_visits(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_difflog_day ON diffusion_log(day);
+CREATE INDEX IF NOT EXISTS idx_difflog_spot ON diffusion_log(spot_id);
+CREATE INDEX IF NOT EXISTS idx_visit_history ON visit_history(visit_id);
+CREATE INDEX IF NOT EXISTS idx_mails_archived ON mails(archived, received_date);
 CREATE INDEX IF NOT EXISTS idx_mails_date ON mails(received_date);
 CREATE INDEX IF NOT EXISTS idx_mails_client ON mails(client_id);
 CREATE INDEX IF NOT EXISTS idx_mails_assignee ON mails(assignee_id);
@@ -338,6 +383,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
         if "color" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN color TEXT NOT NULL DEFAULT ''")
+    if "mails" in tables:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(mails)")}
+        if "archived_at" not in cols:
+            conn.execute("ALTER TABLE mails ADD COLUMN archived_at TEXT")
+            conn.execute("ALTER TABLE mails ADD COLUMN archived_by TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE mails SET archived_at = updated_at WHERE archived = 1")
 
 
 def _assign_colors(conn: sqlite3.Connection) -> None:
