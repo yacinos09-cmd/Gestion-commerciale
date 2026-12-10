@@ -228,3 +228,79 @@ def test_voiceovers(client, admin):
     lect = login(client, "dir1", "secret1")
     assert client.put(f"/api/productions/{p['id']}/voiceovers", headers=lect,
                       json={"items": [{"lang": "EN", "recorded": True}]}).status_code == 403
+
+
+def test_mail_flow(client, admin):
+    from app import config
+    cl = client.post("/api/clients", headers=admin, json={"name": "Client Courrier"}).json()
+    camp = client.post("/api/campaigns", headers=admin, json={"client_id": cl["id"], "name": "Camp courrier"}).json()
+    other = client.post("/api/clients", headers=admin, json={"name": "Autre client"}).json()
+    prod = login(client, "prod1", "secret1")
+    lect = login(client, "dir1", "secret1")
+    me_prod = client.get("/api/auth/me", headers=prod).json()
+
+    # la lecture seule ne peut pas enregistrer de courrier
+    assert client.post("/api/mails", headers=lect, json={"received_date": d(0), "subject": "X"}).status_code == 403
+    # campagne d'un autre client refusée
+    r = client.post("/api/mails", headers=admin, json={"received_date": d(0), "subject": "X",
+                                                     "client_id": other["id"], "campaign_id": camp["id"]})
+    assert r.status_code == 422
+    # texte collé obligatoire en mode texte
+    r = client.post("/api/mails", headers=admin, json={"received_date": d(0), "subject": "X", "source_type": "TEXTE"})
+    assert r.status_code == 422
+
+    # courrier scanné, lié à une campagne (le client est déduit), attribué → étape « Attribué »
+    r = client.post("/api/mails", headers=admin, json={
+        "received_date": "2026-12-10", "sender": "Banque X", "subject": "Bon de commande décembre",
+        "campaign_id": camp["id"], "assignee_id": me_prod["id"], "due_date": d(-1), "priority": "URGENTE"})
+    assert r.status_code == 201, r.text
+    m = r.json()
+    assert m["reference"] == "CR-2026-0001" and m["client_id"] == cl["id"]
+    assert m["stage"] == "ATTRIBUE" and m["alert"]["level"] == "late"
+    assert m["folder"] == "2026/12/10/CR-2026-0001"
+
+    # envoi de 2 pages scannées → rangées dans courrier/2026/12/10/CR-2026-0001/
+    files = [("files", ("IMG_001.jpg", b"\xff\xd8fakejpeg1", "image/jpeg")),
+             ("files", ("IMG_002.jpg", b"\xff\xd8fakejpeg2", "image/jpeg"))]
+    r = client.post(f"/api/mails/{m['id']}/files", headers=prod, files=files)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [f["path"] for f in body["files"]] == ["2026/12/10/CR-2026-0001/page-01.jpg", "2026/12/10/CR-2026-0001/page-02.jpg"]
+    assert (config.MAIL_DIR / "2026/12/10/CR-2026-0001/page-02.jpg").read_bytes() == b"\xff\xd8fakejpeg2"
+    bad = client.post(f"/api/mails/{m['id']}/files", headers=prod, files=[("files", ("virus.exe", b"MZ", "application/octet-stream"))])
+    assert bad.status_code == 422
+    fid = body["files"][0]["id"]
+    token = admin["Authorization"].split()[1]
+    assert client.get(f"/api/mails/files/{fid}?token={token}").content == b"\xff\xd8fakejpeg1"
+
+    # courrier en texte collé : copie .txt dans le dossier
+    r = client.post("/api/mails", headers=admin, json={"received_date": "2026-12-11", "subject": "Réclamation",
+                                                     "source_type": "TEXTE", "text_content": "Bonjour, le spot..."})
+    t = r.json()
+    assert t["reference"] == "CR-2026-0002"
+    assert "Bonjour, le spot" in (config.MAIL_DIR / t["folder"] / "texte-du-courrier.txt").read_text(encoding="utf-8")
+
+    # progression + historique
+    r = client.post(f"/api/mails/{m['id']}/stage", headers=prod, json={"stage": "TRAITE", "comment": "Devis envoyé"})
+    assert r.json()["alert"]["progress"] == 100 and r.json()["history"][0]["comment"] == "Devis envoyé"
+
+    # changement de date : le dossier suit le rangement par date
+    upd = {k: m[k] for k in ("sender", "subject", "description", "notes", "priority", "campaign_id")}
+    r = client.put(f"/api/mails/{m['id']}", headers=admin, json={**upd, "received_date": "2026-12-09",
+                                                                 "assignee_id": me_prod["id"]})
+    moved = r.json()
+    assert moved["folder"] == "2026/12/09/CR-2026-0001"
+    assert (config.MAIL_DIR / "2026/12/09/CR-2026-0001/page-01.jpg").exists()
+
+    # recherche
+    assert client.get("/api/mails?q=commande", headers=lect).json()["total"] == 1
+    assert client.get(f"/api/mails?client_id={cl['id']}", headers=lect).json()["total"] == 1
+    assert client.get("/api/mails?q=spot", headers=lect).json()["total"] == 1   # cherche aussi dans le texte
+    assert client.get("/api/mails?start=2026-12-11&end=2026-12-11", headers=lect).json()["total"] == 1
+    assert client.get(f"/api/mails?campaign_id={camp['id']}", headers=lect).json()["total"] == 1
+    assert client.get("/api/mails/summary", headers=prod).json()["mine"] == 0
+
+    # suppression : la fiche disparaît, les scans vont à la corbeille
+    assert client.delete(f"/api/mails/{m['id']}", headers=prod).status_code == 403
+    assert client.delete(f"/api/mails/{m['id']}", headers=admin).status_code == 200
+    assert any((config.MAIL_DIR / "_corbeille").iterdir())

@@ -10,6 +10,8 @@ Logiciel de **gestion de production audiovisuelle et de programmation publicitai
 - **Clients, campagnes, spots** : fiche client avec historique, spots TV/Radio (durée, référence, période, jours actifs, rotation par créneau, statut, lien avec la fiche de production).
 - **Productions** : tableau Kanban par étape, brief, livrables, responsable, échéance, historique des étapes, et **suivi des voix off** par langue (afar, français, arabe, somali, anglais) avec cases à cocher « prévue » / « enregistrée ».
 - **Planning de prospection** : chaque commercial planifie ses rendez-vous (client existant ou nouveau prospect, date, heure, lieu, objet), puis saisit le **compte rendu** après la réunion avec un résultat en couleur : 🟢 bon résultat, 🟠 promesse sans engagement, 🔴 mauvais résultat. Chaque commercial a sa propre couleur. Vues semaine, mois et liste détaillée, bilan par commercial, relance ajoutée automatiquement au planning, transformation d'un prospect en fiche client.
+- **Courrier arrivé** : bouton « Nouveau courrier arrivé » (et bouton flottant sur téléphone). Le courrier papier est **photographié avec le téléphone** (plusieurs pages, lisibilité améliorée automatiquement) ou importé depuis un scanner (photos/PDF) ; à défaut d'original papier, on **colle le texte**. Chaque courrier reçoit une référence (`CR-2026-0001`), un expéditeur, un client, un objet, une description, des notes, une échéance, une priorité, **la personne chargée du suivi**, et peut être **lié à une campagne ou à un spot**. Les scans sont rangés sur le serveur dans `data/courrier/AAAA/MM/JJ/REFERENCE/`. Progression en 5 étapes (*Reçu → Attribué → En traitement → En attente de retour → Traité*) avec historique ; recherche par texte, dates, client, personne, étape ; registre imprimable. Le tableau de bord affiche le traitement des derniers courriers.
+- **Utilisable sur téléphone et tablette** : menu latéral escamotable, fenêtres plein écran, champs adaptés au tactile.
 - **Impression** des plannings (diffusion et prospection) en A4 paysage, avec en-tête, période et couleurs ; « Enregistrer en PDF » depuis la fenêtre d'impression.
 - **Rôles** : Administrateur, Commercial / Régie, Production, Lecture seule / Direction — contrôlés par le serveur.
 - **Administration** : utilisateurs, créneaux et capacités, seuils d'alerte, journal d'activité, sauvegardes automatiques et manuelles.
@@ -43,6 +45,7 @@ python -m venv .venv
 La fenêtre du serveur affiche l'adresse à utiliser, par exemple `http://192.168.1.20:8000`. Ouvrez-la dans le navigateur des autres postes.
 
 - **Identifiant initial** : `admin` / `admin` (changement de mot de passe demandé à la première connexion).
+- **Sur téléphone** : connectez le téléphone au Wi-Fi du bureau et ouvrez la même adresse dans Safari ou Chrome. Astuce : « Ajouter à l'écran d'accueil » pour l'ouvrir comme une application. Le bouton « Photographier une page » ouvre directement l'appareil photo.
 - Avec `--demo` : comptes `regie`, `ahmed`, `fatouma` (commerciaux), `prod`, `direction` (mot de passe `demo123`).
 - **Pare-feu Windows** : acceptez la demande au premier lancement (réseaux privés), ou exécutez `tools/ouvrir-pare-feu-windows.bat` en administrateur.
 - **macOS** : acceptez « Autoriser les connexions entrantes » si le système le demande.
@@ -58,7 +61,8 @@ Variables d'environnement équivalentes : `REGIE_PORT`, `REGIE_HOST`, `REGIE_DAT
 
 ## Sauvegarde et maintenance
 
-- Toutes les données sont dans `data/regie.db` (SQLite). Une sauvegarde automatique est faite chaque jour au démarrage (`data/backups`, 14 conservées), et une sauvegarde manuelle est disponible dans *Paramètres & sauvegardes*.
+- Toutes les données sont dans le dossier `data/` : la base `data/regie.db` (SQLite) et les scans du courrier dans `data/courrier/` (rangés par année/mois/jour). **Sauvegardez le dossier `data/` en entier** (disque externe ou NAS), car la sauvegarde automatique ne copie que la base. Un courrier supprimé voit ses scans déplacés dans `data/courrier/_corbeille/`, jamais effacés.
+- La base `data/regie.db` (SQLite). Une sauvegarde automatique est faite chaque jour au démarrage (`data/backups`, 14 conservées), et une sauvegarde manuelle est disponible dans *Paramètres & sauvegardes*.
 - Pour restaurer : arrêtez le serveur, remplacez `data/regie.db` par la sauvegarde choisie, supprimez les fichiers `regie.db-wal` et `regie.db-shm`, puis relancez.
 - Mot de passe administrateur perdu : `python run.py --reset-admin`.
 - Documentation de l'API : `http://ADRESSE:8000/api/docs`.
@@ -82,8 +86,9 @@ app/
   routes_admin.py     authentification, utilisateurs, créneaux, paramètres
   routes_business.py  clients, campagnes, productions, voix off, spots, planning, tableau de bord
   routes_prospection.py  planning de prospection et comptes rendus
+  routes_mail.py      courrier arrivé : scans, rangement par date, suivi, recherche
   realtime.py         diffusion temps réel (WebSocket)
-  static/             interface web (HTML/CSS/JS, sans dépendance externe)
+  static/             interface web (HTML/CSS/JS, sans dépendance externe ; courrier.js = module courrier)
 run.py                point d'entrée du serveur
 tests/                tests automatisés
 ```

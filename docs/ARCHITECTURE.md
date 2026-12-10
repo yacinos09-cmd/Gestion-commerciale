@@ -7,7 +7,7 @@
  ┌──────────────────────────────────────────────────────────┐
  │                                                          │
  │   POSTE SERVEUR (Windows ou macOS)                       │
- │   ┌────────────────────────────────────────────────┐     │
+ │   ┌───────────────────────────────────────────────┐     │
  │   │ RegieMedia (exécutable unique ou Python)       │     │
  │   │  ├─ Serveur web Uvicorn  (0.0.0.0:8000)        │     │
  │   │  ├─ API REST FastAPI     (/api/...)            │     │
@@ -15,7 +15,7 @@
  │   │  ├─ Interface web        (/ fichiers statiques)│     │
  │   │  └─ SQLite en mode WAL   (data/regie.db)       │     │
  │   │       + sauvegardes auto (data/backups/)       │     │
- │   └────────────────────────────────────────────────┘     │
+ │   └───────────────────────────────────────────────┘     │
  │          ▲             ▲              ▲                  │
  │   http://IP-serveur:8000 (navigateur Chrome/Edge/Safari) │
  │   Poste Régie (Win)  Poste Prod (Mac)  Direction (Win)   │
@@ -43,6 +43,9 @@ clients ──< productions ──< production_history
 spots ──< placements >── slots
 productions ──< production_voiceovers   (une ligne par langue)
 users (commercial) ──< prospect_visits >── clients (facultatif : prospect)
+mails ──< mail_files      (pages scannées, rangées dans data/courrier/AAAA/MM/JJ/REF/)
+mails ──< mail_history    (progression du traitement)
+mails >── clients, campaigns, spots (liens facultatifs), users (personne chargée du suivi)
 settings (clé/valeur)
 ```
 
@@ -59,6 +62,9 @@ settings (clé/valeur)
 | `placements` | id, spot_id → spots, slot_id → slots, passages_per_day — **unique (spot, créneau)** |
 | `production_voiceovers` | production_id, lang (`AF` afar, `FR`, `AR`, `SO` somali, `EN`), required, recorded, recorded_at, recorded_by |
 | `prospect_visits` | id, user_id → users (commercial), client_id → clients ou prospect_name, contact_name, phone, visit_date, visit_time, location, objective, status (`PREVUE`, `REALISEE`, `ANNULEE`), result (`BON`, `PROMESSE`, `MAUVAIS`), summary, next_step, follow_up_date |
+| `mails` | id, reference (`CR-AAAA-NNNN`), received_date, sender, client_id, subject, description, notes, source_type (`SCAN` / `TEXTE`), text_content, priority (`NORMALE` / `URGENTE`), stage (`RECU` → `ATTRIBUE` → `EN_COURS` → `ATTENTE` → `TRAITE`), assignee_id → users, due_date, campaign_id, spot_id, folder, created_by, archived |
+| `mail_files` | id, mail_id, path (relatif au dossier courrier), original_name, mime, size, uploaded_by |
+| `mail_history` | id, mail_id, user_id, from_stage, to_stage, comment, created_at |
 | `audit_log` | id, user_id, action, entity, entity_id, details, created_at |
 | `settings` | key, value (nom de la station, seuils d'alerte) |
 
@@ -69,6 +75,7 @@ settings (clé/valeur)
 - *Retard de production* : échéance dépassée et étape ≠ `PRET`, ou échéance ≤ 3 jours.
 - *Voix off* : une production en « Prêt antenne » avec des voix off prévues mais non enregistrées déclenche une confirmation.
 - *Prospection* : un rendez-vous passé sans compte rendu apparaît « Compte rendu à saisir » ; seul le commercial concerné (ou un administrateur) peut le compléter.
+- *Courrier* : un courrier attribué passe automatiquement à l'étape « Attribué » et la personne reçoit une notification en temps réel ; échéance dépassée = « en retard ». Changer la date de réception déplace le dossier des scans pour respecter le rangement par date. Les photos prises au téléphone sont réduites (≈ 2200 px, JPEG) avant l'envoi pour rester légères sur le Wi-Fi.
 - *Contrôles du planning* : période invalide (fin < début), spot programmé mais non validé, production liée pas prête à antenne, support du spot ≠ support du créneau, dépassement de la capacité d'un écran (secondes cumulées par jour).
 
 ## 3. Rôles et droits (RBAC)
@@ -82,6 +89,8 @@ settings (clé/valeur)
 | Cocher les voix off enregistrées | ✔ | ✔ | ✔ | – |
 | Planifier ses rendez-vous de prospection et saisir ses comptes rendus | ✔ (pour tous) | ✔ (les siens) | – | – |
 | Consulter le planning de prospection | ✔ | ✔ | ✔ | ✔ |
+| Enregistrer un courrier, ajouter des scans, faire avancer son traitement | ✔ | ✔ | ✔ | – |
+| Consulter et rechercher le courrier | ✔ | ✔ | ✔ | ✔ |
 | Archiver / supprimer | ✔ | – | – | – |
 | Utilisateurs, créneaux, paramètres, sauvegardes, journal | ✔ | – | – | – |
 
@@ -89,7 +98,8 @@ settings (clé/valeur)
 
 1. **MVP (cette version)** — authentification et rôles, clients, campagnes, spots TV/Radio, créneaux (Avant JT, Après JT, Dans les programmes, tranches radio), productions avec étapes, tableau de bord avec alertes, planning jour/semaine/mois, détection des incohérences, temps réel, sauvegardes automatiques, exécutables Windows/macOS.
 2. **V1.1 (livrée)** — planning de prospection avec comptes rendus et code couleur, couleur par commercial, suivi des voix off en 5 langues, impression des plannings.
-3. **V1.2** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-4. **V1.3** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-5. **V1.4** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-6. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+3. **V1.2 (livrée)** — gestion du courrier arrivé (scan au téléphone ou texte collé, rangement par date, suivi, liens campagne/spot), interface utilisable sur téléphone.
+4. **V1.3** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+5. **V1.4** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+6. **V1.5** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+7. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
