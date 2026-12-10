@@ -1,9 +1,11 @@
 """Données de démonstration (option --demo) pour tester immédiatement l'application."""
 from __future__ import annotations
 
+import struct
+import zlib
 from datetime import date, timedelta
 
-from . import db
+from . import config, db
 from .security import hash_password
 
 
@@ -128,5 +130,66 @@ def seed_demo() -> bool:
             conn.execute("INSERT INTO production_voiceovers(production_id, lang, required, recorded, recorded_at,"
                          " recorded_by) VALUES (?,?,?,?,?,?)",
                          (pid, lang, req, rec, (t.isoformat() + " 10:00:00") if rec else None, "Studio A" if rec else ""))
+        # Courrier arrivé : quelques courriers scannés et un texte collé, à différentes étapes
+        mails = [
+            ("CR-{y}-0001", d(-5), "Banque Horizon", cids[0], "Bon de commande — prolongation campagne habitat",
+             "Commande de 4 semaines supplémentaires en TV.", "SCAN", "", "URGENTE", "TRAITE", "regie", d(-2), kids[0]),
+            ("CR-{y}-0002", d(-3), "TeleMobile", cids[1], "Demande de visuels pour le spot 5G",
+             "Le client demande une nouvelle version avec le logo 2027.", "SCAN", "", "NORMALE", "EN_COURS", "prod", d(1), kids[1]),
+            ("CR-{y}-0003", d(-1), "Ministère de la Santé", cids[4], "Validation du message de vaccination",
+             "Retour du ministère sur le script, à intégrer avant tournage.", "TEXTE",
+             "Madame, Monsieur,\n\nNous validons le script du message de sensibilisation sous réserve de remplacer "
+             "la dernière phrase par la mention officielle du ministère.\n\nCordialement,\nService communication",
+             "URGENTE", "ATTRIBUE", "prod", d(0), kids[4]),
+            ("CR-{y}-0004", d(0), "Hôtel Kempinski", None, "Invitation — soirée des annonceurs",
+             "Invitation pour la direction commerciale.", "SCAN", "", "NORMALE", "RECU", None, None, None),
+        ]
+        stages = ["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]
+        for ref, day, sender, cl, subject, desc, src, text, prio, stage, who, due, camp in mails:
+            ref = ref.format(y=day[:4])
+            folder = f"{day[:4]}/{day[5:7]}/{day[8:10]}/{ref}"
+            cur = conn.execute(
+                "INSERT INTO mails(reference, received_date, sender, client_id, subject, description, source_type,"
+                " text_content, priority, stage, assignee_id, due_date, campaign_id, folder, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                (ref, day, sender, cl, subject, desc, src, text, prio, stage, uid.get(who) if who else None, due, camp, folder))
+            mid = cur.lastrowid
+            for st in stages[: stages.index(stage) + 1]:
+                conn.execute("INSERT INTO mail_history(mail_id, user_id, from_stage, to_stage, comment) VALUES (?,1,NULL,?,?)",
+                             (mid, st, "Import démo"))
+            path = config.MAIL_DIR / folder
+            path.mkdir(parents=True, exist_ok=True)
+            if src == "SCAN":
+                for page in (1, 2) if stage != "RECU" else (1,):
+                    f = path / f"page-{page:02d}.png"
+                    f.write_bytes(_demo_page())
+                    conn.execute("INSERT INTO mail_files(mail_id, path, original_name, mime, size, uploaded_by)"
+                                 " VALUES (?,?,?,?,?,?)", (mid, f"{folder}/{f.name}", f.name, "image/png", f.stat().st_size, "démo"))
+            else:
+                f = path / "texte-du-courrier.txt"
+                f.write_text(text, encoding="utf-8")
+                conn.execute("INSERT INTO mail_files(mail_id, path, original_name, mime, size, uploaded_by)"
+                             " VALUES (?,?,?,?,?,?)", (mid, f"{folder}/{f.name}", f.name, "text/plain; charset=utf-8",
+                                                       f.stat().st_size, "texte collé"))
         conn.commit()
     return True
+
+
+def _demo_page(w: int = 420, h: int = 594) -> bytes:
+    """Petite image PNG imitant une page de courrier (en-tête et lignes de texte), sans dépendance."""
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            v = 255
+            if 40 <= y < 70 and 40 <= x < 180:
+                v = 40  # en-tête
+            elif y > 120 and (y - 120) % 22 < 6 and 40 <= x < (w - 40 - ((y // 22) % 4) * 35):
+                v = 150  # lignes de texte
+            raw.append(v)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))

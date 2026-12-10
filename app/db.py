@@ -9,7 +9,7 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -173,6 +173,55 @@ CREATE TABLE IF NOT EXISTS prospect_visits (
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
+CREATE TABLE IF NOT EXISTS mails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference TEXT NOT NULL UNIQUE,
+    received_date TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    subject TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'SCAN' CHECK (source_type IN ('SCAN','TEXTE')),
+    text_content TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'NORMALE' CHECK (priority IN ('NORMALE','URGENTE')),
+    stage TEXT NOT NULL DEFAULT 'RECU' CHECK (stage IN ('RECU','ATTRIBUE','EN_COURS','ATTENTE','TRAITE')),
+    assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    due_date TEXT,
+    campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+    spot_id INTEGER REFERENCES spots(id) ON DELETE SET NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS mail_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mail_id INTEGER NOT NULL REFERENCES mails(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    mime TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    uploaded_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS mail_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mail_id INTEGER NOT NULL REFERENCES mails(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    from_stage TEXT,
+    to_stage TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_mails_date ON mails(received_date);
+CREATE INDEX IF NOT EXISTS idx_mails_client ON mails(client_id);
+CREATE INDEX IF NOT EXISTS idx_mails_assignee ON mails(assignee_id);
+CREATE INDEX IF NOT EXISTS idx_mail_files_mail ON mail_files(mail_id);
 CREATE INDEX IF NOT EXISTS idx_visits_date ON prospect_visits(visit_date);
 CREATE INDEX IF NOT EXISTS idx_visits_user ON prospect_visits(user_id);
 CREATE INDEX IF NOT EXISTS idx_campaigns_client ON campaigns(client_id);
@@ -253,6 +302,7 @@ def init_db(seed_admin_password: str = "admin") -> None:
     from .security import hash_password
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.MAIL_DIR.mkdir(parents=True, exist_ok=True)
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = connect()
     try:
