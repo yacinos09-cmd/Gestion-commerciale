@@ -329,7 +329,7 @@ function setupSearch() {
     box.classList.add("hidden"); input.value = "";
     const id = Number(a.dataset.id);
     ({ client: () => go(`#/clients/${id}`), spot: () => openSpot(id), production: () => openProduction(id),
-      campagne: () => go(`#/campagnes`) })[a.dataset.type]();
+      campagne: () => go(`#/campagnes`), courrier: () => openMail(id) })[a.dataset.type]();
   };
   input.addEventListener("input", run);
   input.addEventListener("keydown", (e) => {
@@ -453,7 +453,7 @@ function voChips(p, force = false) {
 }
 
 function bindRows(root) {
-  $$("[data-spot]", root).forEach((el) => el.onclick = (e) => { e.stopPropagation(); openSpot(Number(el.dataset.spot)); });
+  $$("[data-spot]", root).forEach((el) => el.onclick = (e) => { e.stopPropagation(); openSpot(Number(el.dataset.spot)).catch((err) => toast(el.dataset.hist ? "Ce spot a été supprimé depuis : il ne reste que son historique de diffusion." : err.message, "error")); });
   $$("[data-prod]", root).forEach((el) => el.onclick = (e) => { if (e.target.closest("[data-move]")) return; openProduction(Number(el.dataset.prod)); });
 }
 
@@ -472,6 +472,8 @@ async function viewPlanning(view) {
   const data = await GET(`/api/planning?${q}`);
   const today = iso(new Date());
   const cells = new Map(data.entries.map((e) => [`${e.date}|${e.slot_id}`, e]));
+  const hist = new Set(data.history_days || []);
+  const hasPast = data.days.some((d) => d < today);
   const title = P.view === "month" ? `${MONTHS[start.getMonth()]} ${start.getFullYear()}`
     : P.view === "day" ? `${weekday(iso(start))} ${fmtDate(iso(start))}` : `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}`;
   const month = P.view === "month";
@@ -479,25 +481,26 @@ async function viewPlanning(view) {
   const groups = [["TV", "Télévision"], ["RADIO", "Radio"]].map(([m, label]) => [label, data.slots.filter((s) => s.media === m)]).filter(([, l]) => l.length);
   const head = data.days.map((d) => {
     const dt = parseISO(d), we = dt.getDay() === 0 || dt.getDay() === 6;
-    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""}">${month ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}</th>`;
+    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "past" : ""}" ${hist.has(d) ? 'title="Jour passé : historique figé de la programmation"' : ""}>${month ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}</th>`;
   }).join("");
   const body = groups.map(([label, slots]) => `<tr class="group"><td colspan="${data.days.length + 1}">${label}</td></tr>` + slots.map((s) => `<tr>
-    <td class="slot-col"><div class="slot-name">${esc(s.name)}</div><div class="slot-meta">${esc(CAT_LABEL[s.category])}${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ""} · ${s.capacity_sec}s</div></td>
+    <td class="slot-col"><div class="slot-name">${esc(s.name)}${s.history_only ? ` <span class="badge none" title="Écran désactivé ou modifié depuis : affiché pour l'historique">historique</span>` : ""}</div><div class="slot-meta">${esc(CAT_LABEL[s.category])}${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ""} · ${s.capacity_sec}s</div></td>
     ${data.days.map((d) => {
       const c = cells.get(`${d}|${s.id}`); const dt = parseISO(d); const we = dt.getDay() === 0 || dt.getDay() === 6;
-      const cls = `cell ${c?.overload ? "overload" : ""} ${we ? "weekend" : ""} ${d === today ? "is-today" : ""}`;
+      const cls = `cell ${c?.overload ? "overload" : ""} ${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "hist" : ""}`;
       if (!c) return `<td class="${cls}"></td>`;
       const tip = c.items.map((i) => `${i.title} (${i.client_name}) ×${i.passages}`).join("\n");
       if (month) {
         const err = c.items.some((i) => i.has_error);
         return `<td class="${cls}"><span class="mcount ${c.overload ? "over" : err ? "err" : ""}" title="${esc(tip)}\n${c.used_sec}s / ${c.capacity_sec}s" data-cell="${d}|${s.id}">${c.items.length}</span></td>`;
       }
-      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${i.status} ${i.has_error ? "err" : ""}" data-spot="${i.spot_id}" title="${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}">${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
+      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${i.status} ${i.has_error ? "err" : ""} ${i.history ? "hist" : ""}" data-spot="${i.spot_id}" ${i.history ? 'data-hist="1"' : ""} title="${i.history ? "Historique — " : ""}${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}">${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
         <div class="fill ${c.overload ? "over" : ""}">${c.used_sec}/${c.capacity_sec}s</div></td>`;
     }).join("")}</tr>`).join("")).join("");
 
   view.innerHTML = `
     <div class="page-head"><h1>Planning prévisionnel de diffusion</h1><div class="spacer"></div>
+      ${can.admin() && hasPast ? `<button class="btn no-print" id="p-rebuild" title="Recalcule les jours passés de la période à partir des spots actuels (correction d'une erreur de saisie)">↻ Recalculer l'historique</button>` : ""}
       <button class="btn no-print" id="p-print">🖨 Imprimer</button>
       ${can.commercial() ? `<button class="btn primary" id="new-spot">+ Programmer un spot</button>` : ""}</div>
     ${printHead("Planning prévisionnel de diffusion", `${title}${P.media ? " · " + (P.media === "TV" ? "Télévision" : "Radio") : ""}${P.client ? " · " + (clients.find((c) => String(c.id) === String(P.client))?.name || "") : ""}`)}
@@ -516,7 +519,8 @@ async function viewPlanning(view) {
       <div class="panel-body legend">
         <span style="--c:var(--ok)">En cours / validé</span><span style="--c:var(--warn)">Validé, pas encore démarré</span>
         <span style="--c:var(--accent)">En production (non validé)</span><span style="--c:var(--bad)">Incohérence / écran saturé</span>
-        <span class="muted">Chiffres : secondes programmées / capacité de l'écran</span>
+        <span style="--c:#94a3b8">Jour passé : historique figé</span>
+        <span class="muted">Chiffres : secondes programmées / capacité de l'écran. Les jours passés restent tels qu'ils étaient programmés, même si un spot est ensuite modifié, archivé ou supprimé.</span>
       </div>
     </div>
     <div class="panel"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) spot</span></div>
@@ -538,6 +542,12 @@ async function viewPlanning(view) {
   $("#p-next").onclick = () => shift(1);
   $("#p-today").onclick = () => { P.start = iso(new Date()); render(); };
   $("#p-print").onclick = () => printPage(`Planning diffusion ${iso(start)}`);
+  $("#p-rebuild") && ($("#p-rebuild").onclick = async () => {
+    const yesterday = iso(addDays(new Date(), -1));
+    const to = iso(end) < today ? iso(end) : yesterday;
+    if (!(await confirmBox(`Recalculer l'historique du ${fmtDate(iso(start))} au ${fmtDate(to)} à partir des spots tels qu'ils sont aujourd'hui ? L'historique figé de ces jours sera remplacé (à n'utiliser que pour corriger une erreur de saisie).`, "Recalculer", "primary"))) return;
+    try { const r = await api("POST", `/api/planning/history/rebuild?start=${iso(start)}&end=${to}`); toast(`Historique recalculé (${r.days} jour(s))`, "ok"); render(); } catch (e) { toast(e.message, "error"); }
+  });
   $("#p-date").onchange = (e) => { if (e.target.value) { P.start = e.target.value; render(); } };
   $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
   $$("[data-cell]", view).forEach((el) => el.onclick = () => { P.view = "day"; P.start = el.dataset.cell.split("|")[0]; render(); });
@@ -616,6 +626,7 @@ async function openSpot(id) {
         <dt>Jours actifs</dt><dd class="num">${daysMask(s.active_days)}</dd>
         <dt>Créneaux</dt><dd>${s.placements.map((p) => `${esc(p.slot_name)} <span class="muted small">${esc(CAT_LABEL[p.slot_category])}${p.start_time ? " · " + p.start_time : ""}</span> — ${p.passages_per_day} passage(s)/jour`).join("<br>") || "—"}</dd>
         <dt>Notes</dt><dd>${esc(s.notes || "—")}</dd>
+        <dt>Historique</dt><dd>${s.history?.days ? `${s.history.days} jour(s) de diffusion passés · ${s.history.passages} passage(s) <span class="muted small">(du ${fmtDate(s.history.first)} au ${fmtDate(s.history.last)})</span>` : `<span class="muted">Aucun jour passé</span>`}</dd>
       </dl></div>
       ${s.issues.length ? `<div class="issues-box">${s.issues.map((i) => `<div class="${i.level}">${i.level === "error" ? "⛔" : "⚠"} ${esc(i.msg)}</div>`).join("")}</div>` : ""}
       <h3 style="margin-top:14px">Courriers liés à ce spot</h3><div id="spot-mails" class="muted small">Chargement…</div>`,
@@ -905,7 +916,7 @@ function clientForm(c = null) {
 }
 
 async function viewClientDetail(view, id) {
-  const [c, cm] = await Promise.all([GET(`/api/clients/${id}`), GET(`/api/mails?client_id=${id}`)]);
+  const [c, cm] = await Promise.all([GET(`/api/clients/${id}`), GET(`/api/mails?client_id=${id}&archived=all`)]);
   const tab = S.filters.clientTab || "spots";
   view.innerHTML = `
     <div class="page-head"><a href="#/clients">← Clients</a><h1>${esc(c.name)}</h1>${c.archived ? `<span class="badge">Archivé</span>` : ""}<div class="spacer"></div>
@@ -1031,7 +1042,7 @@ function visitCard(v, compact = false) {
 }
 
 async function viewProspection(view) {
-  const P = S.prospection || (S.prospection = { view: "week", start: iso(new Date()), user: "", result: "" });
+  const P = S.prospection = Object.assign({ view: "week", start: iso(new Date()), user: "", result: "", q: "", lstart: "", lend: "" }, S.prospection || {});
   let start = parseISO(P.start), end;
   if (P.view === "month") {
     const first = new Date(start.getFullYear(), start.getMonth(), 1);
@@ -1039,17 +1050,24 @@ async function viewProspection(view) {
     const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
     end = addDays(last, 6 - ((last.getDay() + 6) % 7));
   } else { start = addDays(start, -((start.getDay() + 6) % 7)); end = addDays(start, 6); }
-  if (P.view === "list") { const f = parseISO(P.start); start = new Date(f.getFullYear(), f.getMonth(), 1); end = new Date(f.getFullYear(), f.getMonth() + 1, 0); }
+  if (P.view === "list") {
+    const f = parseISO(P.start);
+    if (!P.lstart || !P.lend) { P.lstart = iso(new Date(f.getFullYear(), f.getMonth(), 1)); P.lend = iso(new Date(f.getFullYear(), f.getMonth() + 1, 0)); }
+    start = parseISO(P.lstart); end = parseISO(P.lend);
+  }
   const q = new URLSearchParams({ start: iso(start), end: iso(end) });
+  if (P.view === "list" && P.q) q.set("q", P.q);
   if (P.user) q.set("user_id", P.user);
   if (P.result) q.set("result", P.result);
   const [data, sales] = await Promise.all([GET(`/api/prospection/visits?${q}`), GET("/api/prospection/commercials")]);
   const today = iso(new Date());
   const ref0 = parseISO(P.start);
-  const title = P.view === "week" ? `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}` : `${MONTHS[ref0.getMonth()]} ${ref0.getFullYear()}`;
+  const title = P.view === "week" ? `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}`
+    : P.view === "list" ? (P.lstart === "2000-01-01" ? "Tout l'historique" : `Du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}`) : `${MONTHS[ref0.getMonth()]} ${ref0.getFullYear()}`;
+  const uname = (u) => `${u.full_name || u.username}${u.active === 0 ? " (inactif)" : ""}`;
   const days = []; for (let d = new Date(start); d <= end; d = addDays(d, 1)) days.push(iso(d));
   const byDay = (d, list = data.visits) => list.filter((v) => v.visit_date === d);
-  const shown = P.user ? sales.filter((u) => String(u.id) === String(P.user)) : sales.filter((u) => u.role === "commercial" || data.visits.some((v) => v.user_id === u.id));
+  const shown = P.user ? sales.filter((u) => String(u.id) === String(P.user)) : sales.filter((u) => (u.role === "commercial" && u.active !== 0) || data.visits.some((v) => v.user_id === u.id));
   const filterLabel = [P.user ? sales.find((u) => String(u.id) === String(P.user))?.full_name : "", P.result ? (RESULT_LABEL[P.result] || "Sans compte rendu") : ""].filter(Boolean).join(" · ");
 
   let grid = "";
@@ -1057,7 +1075,7 @@ async function viewProspection(view) {
     grid = `<div class="plan-wrap"><table class="plan prosp"><thead><tr><th class="slot-col">Commercial</th>${days.map((d) => {
       const dt = parseISO(d), we = dt.getDay() === 0 || dt.getDay() === 6;
       return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""}">${weekday(d)}<br>${fmtDate(d).slice(0, 5)}</th>`; }).join("")}</tr></thead>
-      <tbody>${shown.map((u) => `<tr><td class="slot-col sales-row" style="--c:${esc(u.color)}"><div class="slot-name">${esc(u.full_name || u.username)}</div>
+      <tbody>${shown.map((u) => `<tr><td class="slot-col sales-row" style="--c:${esc(u.color)}"><div class="slot-name">${esc(uname(u))}</div>
         <div class="slot-meta">${data.visits.filter((v) => v.user_id === u.id).length} rendez-vous</div></td>
         ${days.map((d) => `<td class="cell ${d === today ? "is-today" : ""}" ${can.commercial() && (can.admin() || u.id === S.user.id) ? `data-add="${d}" data-uid="${u.id}"` : ""}>${byDay(d).filter((v) => v.user_id === u.id).map((v) => visitCard(v, true)).join("")}</td>`).join("")}</tr>`).join("")
         || `<tr><td colspan="8" class="empty">Aucun commercial actif — créez des comptes « Commercial / Régie » dans Utilisateurs & droits.</td></tr>`}</tbody></table></div>`;
@@ -1074,8 +1092,14 @@ async function viewProspection(view) {
         <td><div class="title">${esc(v.target)}</div><div class="sub">${v.is_prospect ? "Prospect" : "Client"}${v.contact_name ? " · " + esc(v.contact_name) : ""}${v.location ? " · " + esc(v.location) : ""}</div></td>
         <td class="small">${esc(v.objective || "—")}</td><td>${resultBadge(v)}</td>
         <td class="small">${esc(v.summary || "")}${v.next_step ? `<div class="sub">→ ${esc(v.next_step)}${v.follow_up_date ? " (" + fmtDate(v.follow_up_date) + ")" : ""}</div>` : ""}</td></tr>`).join("")}</tbody></table>`
-      : `<div class="empty">Aucun rendez-vous sur la période</div>`;
+      : `<div class="empty">Aucun rendez-vous ${P.q ? `contenant « ${esc(P.q)} » ` : ""}sur la période</div>`;
   }
+  const y0 = new Date().getFullYear();
+  const presets = [["mois", "Ce mois", () => { const n = new Date(); return [iso(new Date(n.getFullYear(), n.getMonth(), 1)), iso(new Date(n.getFullYear(), n.getMonth() + 1, 0))]; }],
+    ["3m", "3 derniers mois", () => [iso(addDays(new Date(), -92)), iso(new Date())]],
+    ["an", `Année ${y0}`, () => [`${y0}-01-01`, `${y0}-12-31`]],
+    ["an1", `Année ${y0 - 1}`, () => [`${y0 - 1}-01-01`, `${y0 - 1}-12-31`]],
+    ["tout", "Tout l'historique", () => ["2000-01-01", `${y0 + 2}-12-31`]]];
 
   view.innerHTML = `
     <div class="page-head"><h1>Planning de prospection</h1><div class="spacer"></div>
@@ -1084,13 +1108,18 @@ async function viewProspection(view) {
     ${printHead("Planning de prospection commerciale", title + (filterLabel ? " · " + filterLabel : ""))}
     <div class="toolbar">
       <div class="seg" id="v-view">${[["week", "Semaine"], ["month", "Mois"], ["list", "Liste détaillée"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
-      <button class="btn" id="v-prev">◀</button><button class="btn" id="v-today">Aujourd'hui</button><button class="btn" id="v-next">▶</button>
+      ${P.view === "list" ? "" : `<button class="btn" id="v-prev">◀</button><button class="btn" id="v-today">Aujourd'hui</button><button class="btn" id="v-next">▶</button>`}
       <b style="font-size:15px">${esc(title)}</b><div class="spacer"></div>
-      <select id="v-user"><option value="">Tous les commerciaux</option>${sales.map((u) => `<option value="${u.id}" ${String(P.user) === String(u.id) ? "selected" : ""}>${esc(u.full_name || u.username)}</option>`).join("")}</select>
+      <select id="v-user"><option value="">Tous les commerciaux</option>${sales.map((u) => `<option value="${u.id}" ${String(P.user) === String(u.id) ? "selected" : ""}>${esc(uname(u))}</option>`).join("")}</select>
       <select id="v-result"><option value="">Tous les résultats</option>${Object.entries(RESULT_LABEL).map(([k, l]) => `<option value="${k}" ${P.result === k ? "selected" : ""}>${l}</option>`).join("")}<option value="AUCUN" ${P.result === "AUCUN" ? "selected" : ""}>Sans compte rendu</option></select>
     </div>
+    ${P.view === "list" ? `<div class="toolbar no-print hist-bar">
+      <div class="seg wrap" id="v-preset">${presets.map(([k, l]) => `<button data-k="${k}">${l}</button>`).join("")}</div>
+      <label class="inline">Du <input type="date" id="v-ls" value="${esc(P.lstart)}"></label><label class="inline">au <input type="date" id="v-le" value="${esc(P.lend)}"></label>
+      <input type="search" id="v-q" class="grow-input" placeholder="Rechercher dans l'historique : client, prospect, contact, compte rendu…" value="${esc(P.q)}">
+    </div>` : ""}
     <div class="legend-bar">
-      <div class="lg-group"><span class="lg-title">Commerciaux</span>${(P.user ? shown : sales.filter((u) => u.role === "commercial" || data.visits.some((v) => v.user_id === u.id))).map((u) => salesPill(u.full_name || u.username, u.color)).join("")}</div>
+      <div class="lg-group"><span class="lg-title">Commerciaux</span>${shown.map((u) => salesPill(uname(u), u.color)).join("")}</div>
       <div class="lg-group"><span class="lg-title">Résultats</span><span class="res res-BON">Bon résultat</span><span class="res res-PROMESSE">Promesse sans engagement</span><span class="res res-MAUVAIS">Mauvais résultat</span><span class="badge due">Compte rendu à saisir</span><span class="badge">Prévu</span></div>
       ${can.commercial() ? `<div class="lg-hint no-print">Astuce : double-cliquez sur une case du planning pour y ajouter un rendez-vous.</div>` : ""}
     </div>
@@ -1105,9 +1134,13 @@ async function viewProspection(view) {
 
   const shift = (dir) => { const s = parseISO(P.start); P.start = iso(P.view === "week" ? addDays(s, 7 * dir) : new Date(s.getFullYear(), s.getMonth() + dir, 1)); render(); };
   $$("#v-view button").forEach((b) => b.onclick = () => { P.view = b.dataset.v; render(); });
-  $("#v-prev").onclick = () => shift(-1);
-  $("#v-next").onclick = () => shift(1);
-  $("#v-today").onclick = () => { P.start = iso(new Date()); render(); };
+  $("#v-prev") && ($("#v-prev").onclick = () => shift(-1));
+  $("#v-next") && ($("#v-next").onclick = () => shift(1));
+  $("#v-today") && ($("#v-today").onclick = () => { P.start = iso(new Date()); render(); });
+  $$("#v-preset button").forEach((b) => b.onclick = () => { [P.lstart, P.lend] = presets.find(([k]) => k === b.dataset.k)[2](); render(); });
+  $("#v-ls") && ($("#v-ls").onchange = (e) => { if (e.target.value) { P.lstart = e.target.value; render(); } });
+  $("#v-le") && ($("#v-le").onchange = (e) => { if (e.target.value) { P.lend = e.target.value; render(); } });
+  $("#v-q") && ($("#v-q").oninput = debounce((e) => { P.q = e.target.value.trim(); render().then(() => { const i = $("#v-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); }, 350));
   $("#v-user").onchange = (e) => { P.user = e.target.value; render(); };
   $("#v-result").onchange = (e) => { P.result = e.target.value; render(); };
   $("#v-print").onclick = () => printPage(`Prospection ${iso(start)}`);
@@ -1120,9 +1153,10 @@ async function openVisit(id) {
   const v = await GET(`/api/prospection/visits/${id}`);
   const edit = canEditVisit(v);
   const btns = [];
+  const inHistory = !!v.result || v.status !== "PREVUE" || v.visit_date < iso(new Date());
   if (edit) {
-    btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
-      if (!(await confirmBox(`Supprimer le rendez-vous avec « ${v.target} » ?`, "Supprimer"))) return false;
+    if (can.admin() || !inHistory) btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
+      if (!(await confirmBox(inHistory ? `Ce rendez-vous fait partie de l'historique de prospection. Le supprimer définitivement quand même ?` : `Supprimer le rendez-vous avec « ${v.target} » ?`, "Supprimer"))) return false;
       await api("DELETE", `/api/prospection/visits/${id}`); toast("Rendez-vous supprimé", "ok"); } });
     if (v.is_prospect) btns.push({ label: "Créer la fiche client", left: true, action: async () => {
       await api("POST", `/api/prospection/visits/${id}/create-client`); toast(`Client « ${v.prospect_name} » créé`, "ok"); } });
@@ -1142,7 +1176,10 @@ async function openVisit(id) {
         </dl>
         <div><h3>Compte rendu</h3><p style="white-space:pre-wrap;margin-top:0">${esc(v.summary || (v.report_due ? "À saisir par le commercial." : "Pas encore de compte rendu."))}</p>
           ${v.next_step ? `<h3>Suite à donner</h3><p style="margin-top:0">${esc(v.next_step)}${v.follow_up_date ? ` — relance le <b>${fmtDate(v.follow_up_date)}</b>` : ""}</p>` : ""}</div>
-      </div>`,
+      </div>
+      <h3 style="margin-top:14px">Historique du rendez-vous</h3>
+      ${(v.history || []).length ? `<ul class="timeline">${v.history.map((h) => `<li><b>${esc(h.action)}</b> — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.details ? `<br><span class="small">${esc(h.details)}</span>` : ""}</li>`).join("")}</ul>`
+        : `<div class="muted small">Créé le ${fmtDateTime(v.created_at)} — aucune modification enregistrée depuis.</div>`}`,
     onMount: (el, close) => $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close)),
   });
 }
