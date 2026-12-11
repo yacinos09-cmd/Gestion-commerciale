@@ -17,19 +17,23 @@ const S = {
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const ROLE_RANK = { lecture: 0, production: 1, commercial: 2, admin: 3 };
+/** Droits : l'administrateur coche pour chaque personne ce qu'elle peut faire (contrôlé aussi par le serveur). */
 const can = {
   admin: () => S.user?.role === "admin",
-  commercial: () => ["admin", "commercial"].includes(S.user?.role),
-  production: () => ["admin", "commercial", "production"].includes(S.user?.role),
+  perm: (p) => !!S.user?.perms?.includes(p),
+  clients: () => can.perm("clients"),
+  productions: () => can.perm("productions"),
+  diffusion: () => can.perm("diffusion"),
+  prospection: () => can.perm("prospection"),
+  courrier: () => can.perm("courrier"),
+  events: () => can.perm("evenements"),
 };
 const STAGES = ["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"];
 const STAGE_SHORT = { BRIEF: "Brief", TOURNAGE: "Tournage", MONTAGE: "Montage", VALIDATION: "Valid. client", PRET: "Prêt antenne" };
 const STAGE_LABEL = { BRIEF: "Brief validé", TOURNAGE: "Tournage / Enregistrement", MONTAGE: "Montage / Mixage", VALIDATION: "Validation client", PRET: "Prêt antenne" };
-const STATUS_LABEL = { EN_PRODUCTION: "En production", VALIDE: "Validé / Bon à diffuser", EN_COURS: "En cours", TERMINE: "Terminé" };
-const CAT_LABEL = { AVANT_JT: "Avant les Journaux", APRES_JT: "Après les Journaux", PROGRAMME: "Dans les programmes", RADIO: "Écran radio" };
+const DIFF_LABEL = { NON_PROGRAMMEE: "Non programmée", EN_PRODUCTION: "Programmée, pas prête", PROGRAMMEE: "Programmée", A_L_ANTENNE: "À l'antenne", TERMINEE: "Diffusion terminée" };
+const DIFF_CLS = { NON_PROGRAMMEE: "none", EN_PRODUCTION: "EN_PRODUCTION", PROGRAMMEE: "VALIDE", A_L_ANTENNE: "EN_COURS live", TERMINEE: "TERMINE" };
 const DAYS = ["L", "M", "M", "J", "V", "S", "D"];
-const LANGS = [["AF", "Afar"], ["FR", "Français"], ["AR", "Arabe"], ["SO", "Somali"], ["EN", "Anglais"]];
 const RESULT_LABEL = { BON: "Bon résultat", PROMESSE: "Promesse sans engagement", MAUVAIS: "Mauvais résultat" };
 const RESULT_SHORT = { BON: "Bon", PROMESSE: "Promesse", MAUVAIS: "Mauvais" };
 const VISIT_STATUS = { PREVUE: "Prévue", REALISEE: "Réalisée", ANNULEE: "Annulée" };
@@ -43,8 +47,22 @@ function fmtDate(s) { if (!s) return "—"; const [y, m, d] = s.slice(0, 10).spl
 function fmtDateTime(s) { if (!s) return "—"; return `${fmtDate(s)} ${s.slice(11, 16)}`; }
 function weekday(s) { return DAY_NAMES[(parseISO(s).getDay() + 6) % 7]; }
 function fmtDur(sec) { return sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60 ? (sec % 60) + " s" : ""}`.trim() : `${sec} s`; }
-function mediaBadge(m) { return `<span class="badge ${m === "TV" ? "tv" : "radio"}">${m === "TV" ? "TV" : "Radio"}</span>`; }
-function statusBadge(st) { return `<span class="badge ${st} ${st === "EN_COURS" ? "live" : ""}">${esc(STATUS_LABEL[st] || st)}</span>`; }
+// Listes de référence modifiables par l'administrateur (supports, catégories d'écran, formats, langues, postes)
+function R(kind) { return S.meta?.ref?.[kind] || []; }
+function refItem(kind, code) { return R(kind).find((x) => x.code === code); }
+function supName(code) { return refItem("supports", code)?.name || code || "—"; }
+function catName(code) { return refItem("slot_categories", code)?.name || code; }
+function activeSupports() { return R("supports").filter((x) => x.active); }
+function langs() { return R("voice_langs").filter((x) => x.active).map((x) => [x.code, x.name]); }
+function mediaBadge(m) {
+  const sp = refItem("supports", m);
+  const label = sp ? (sp.name.length <= 7 ? sp.name : sp.code) : (m || "?");
+  return `<span class="badge sup" style="--sc:${esc(sp?.color || "#64748b")}" title="${esc(sp?.name || m)}">${esc(label)}</span>`;
+}
+function diffBadge(st) { return `<span class="badge ${DIFF_CLS[st] || ""}">${esc(DIFF_LABEL[st] || st)}</span>`; }
+function supportSeg(id, cur, all = "Tous") {
+  return `<div class="seg" id="${id}">${[["", all], ...activeSupports().map((x) => [x.code, x.name])].map(([v, l]) => `<button data-v="${esc(v)}" class="${cur === v ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+}
 function expiryBadge(e) { return `<span class="badge ${e.level}">${esc(e.label)}</span>`; }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 function daysMask(mask) { return (mask || "1111111").split("").map((c, i) => (c === "1" ? DAYS[i] : "·")).join(" "); }
@@ -200,16 +218,17 @@ async function start() {
   $("#app").classList.remove("hidden");
   $("#station-name").textContent = S.meta.station_name;
   document.title = `RégieMédia — ${S.meta.station_name}`;
-  $("#user-btn").innerHTML = `${esc(S.user.full_name || S.user.username)} <span class="badge">${esc(S.meta.roles[S.user.role])}</span> ▾`;
+  $("#user-btn").innerHTML = `${esc(S.user.full_name || S.user.username)} <span class="badge">${esc(S.user.job_title || S.meta.roles[S.user.role])}</span> ▾`;
   const now = new Date();
   $("#today").textContent = `${["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"][now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
   buildNav();
   refreshMailBadge();
-  $("#fab-mail").classList.toggle("hidden", !can.production());
+  $("#fab-mail").classList.toggle("hidden", !can.courrier());
   connectWS();
   if (!location.hash) location.hash = "#/tableau-de-bord";
   render();
   if (S.user.must_change_password) passwordModal(true);
+  eventsReminder();
 }
 
 function logout(silent = false) {
@@ -257,6 +276,8 @@ function connectWS() {
       if (msg.assigned_to === S.user?.id && msg.by !== me) toast(`📬 Le courrier ${msg.reference} vous est confié : ${msg.subject}`, "ok");
       else if (msg.by && msg.by !== me) toast(`Mise à jour par ${msg.by}`);
       if (msg.entity === "mails") refreshMailBadge();
+      if (msg.entity === "reference" || msg.entity === "settings") { reloadMeta().then(liveRefresh); return; }
+      if (msg.entity === "events") refreshEventsBadge();
       liveRefresh();
     }
   };
@@ -268,14 +289,15 @@ function connectWS() {
   };
 }
 setInterval(() => { if (S.ws?.readyState === 1) S.ws.send("ping"); }, 25000);
+async function reloadMeta() { S.meta = await GET("/api/meta"); }
 const liveRefresh = debounce(() => { if ($("#modal-root").children.length) S.pendingRefresh = true; else render(true); }, 250);
 
 // ====================================================================== Navigation
 const ROUTES = [
   { path: "tableau-de-bord", label: "Tableau de bord", ico: "◉", view: viewDashboard },
   { path: "planning", label: "Planning de diffusion", ico: "▦", view: viewPlanning },
-  { path: "spots", label: "Spots TV & Radio", ico: "▶", view: viewSpots },
-  { path: "productions", label: "Productions", ico: "✎", view: viewProductions },
+  { path: "productions", label: "Productions & diffusion", ico: "▶", view: viewProductions },
+  { path: "evenements", label: "Événements annuels", ico: "★", view: viewEvents },
   { path: "courrier", label: "Courrier arrivé", ico: "✉", view: viewCourrier },
   { sep: "Commercial" },
   { path: "clients", label: "Clients", ico: "☰", view: viewClients },
@@ -283,6 +305,7 @@ const ROUTES = [
   { path: "prospection", label: "Planning de prospection", ico: "◎", view: viewProspection },
   { sep: "Administration", admin: true },
   { path: "utilisateurs", label: "Utilisateurs & droits", ico: "⚿", view: viewUsers, admin: true },
+  { path: "listes", label: "Listes de référence", ico: "☷", view: viewReference, admin: true },
   { path: "creneaux", label: "Créneaux & écrans", ico: "◷", view: viewSlots, admin: true },
   { path: "parametres", label: "Paramètres & sauvegardes", ico: "⚙", view: viewSettings, admin: true },
   { path: "journal", label: "Journal d'activité", ico: "≡", view: viewAudit, admin: true },
@@ -328,7 +351,7 @@ function setupSearch() {
   const open = (a) => {
     box.classList.add("hidden"); input.value = "";
     const id = Number(a.dataset.id);
-    ({ client: () => go(`#/clients/${id}`), spot: () => openSpot(id), production: () => openProduction(id),
+    ({ client: () => go(`#/clients/${id}`), production: () => openProduction(id),
       campagne: () => go(`#/campagnes`), courrier: () => openMail(id) })[a.dataset.type]();
   };
   input.addEventListener("input", run);
@@ -353,15 +376,17 @@ async function viewDashboard(view) {
   const f = S.filters.dash || (S.filters.dash = { media: "", client: "", urgency: "" });
   const k = d.kpi;
   const clients = [...new Map(d.on_air.map((s) => [s.client_id, s.client_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const bySup = k.on_air_by_support.map((x) => `${x.count} ${esc(x.name)}`).join(" · ") || "aucune";
   view.innerHTML = `
     <div class="page-head"><h1>Tableau de bord</h1><div class="spacer"></div>
-      ${can.commercial() ? `<button class="btn" id="new-spot">+ Nouveau spot</button>` : ""}
-      ${can.production() ? `<button class="btn primary" id="new-prod">+ Nouvelle production</button>` : ""}
+      ${can.productions() ? `<button class="btn primary" id="new-prod">+ Nouvelle production</button>` : ""}
     </div>
+    ${d.events.length ? `<div class="event-banner">${d.events.slice(0, 4).map((e) => eventNotice(e)).join("")}
+      ${d.events.length > 4 ? `<a href="#/evenements" class="small">+ ${d.events.length - 4} autre(s) →</a>` : ""}</div>` : ""}
     <div class="kpis">
-      <div class="kpi live" data-go="#/spots"><div class="label">Spots à l'antenne</div><div class="value">${k.on_air}</div><div class="hint">${k.on_air_tv} TV · ${k.on_air_radio} Radio</div></div>
+      <div class="kpi live" data-go="#/productions"><div class="label">Productions à l'antenne</div><div class="value">${k.on_air}</div><div class="hint">${bySup}</div></div>
       <div class="kpi ${k.expiring_7 ? "warn" : ""}" data-urg="soon"><div class="label">Sortent d'antenne ≤ 7 j</div><div class="value">${k.expiring_7}</div><div class="hint">à renouveler</div></div>
-      <div class="kpi" data-go="#/productions"><div class="label">Productions en cours</div><div class="value">${k.productions_open}</div><div class="hint">${k.upcoming} spot(s) à venir</div></div>
+      <div class="kpi" data-go="#/productions"><div class="label">Productions en cours</div><div class="value">${k.productions_open}</div><div class="hint">${k.upcoming} diffusion(s) à venir</div></div>
       <div class="kpi ${k.productions_late ? "alert" : ""}" data-go="#/productions"><div class="label">Productions en retard</div><div class="value">${k.productions_late}</div><div class="hint">échéance dépassée</div></div>
       <div class="kpi ${k.issues ? "alert" : ""}" data-go="#/planning"><div class="label">Alertes de programmation</div><div class="value">${k.issues}</div><div class="hint">incohérences / écrans saturés</div></div>
       <div class="kpi ${msum.late ? "alert" : msum.open ? "warn" : ""}" data-go="#/courrier"><div class="label">Courrier à traiter</div><div class="value">${msum.open}</div><div class="hint">${msum.mine} pour moi · ${msum.late} en retard</div></div>
@@ -369,26 +394,26 @@ async function viewDashboard(view) {
     <div class="dash-grid">
       <div>
         <div class="panel">
-          <div class="panel-head"><h2>Spots en cours de diffusion</h2><div class="spacer"></div>
-            <div class="seg" id="f-media">${[["", "Tous"], ["TV", "TV"], ["RADIO", "Radio"]].map(([v, l]) => `<button data-v="${v}" class="${f.media === v ? "on" : ""}">${l}</button>`).join("")}</div>
+          <div class="panel-head"><h2>À l'antenne en ce moment</h2><div class="spacer"></div>
+            ${supportSeg("f-media", f.media)}
             <select id="f-client"><option value="">Tous les clients</option>${clients.map(([id, n]) => `<option value="${id}" ${String(f.client) === String(id) ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
-            <select id="f-urg">${[["", "Toutes échéances"], ["soon", "Expire ≤ 7 jours"], ["crit", "Expire ≤ 3 jours / aujourd'hui"]].map(([v, l]) => `<option value="${v}" ${f.urgency === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+            <select id="f-urg">${[["", "Toutes échéances"], ["soon", "Sortie ≤ 7 jours"], ["crit", "Sortie ≤ 3 jours / aujourd'hui"]].map(([v, l]) => `<option value="${v}" ${f.urgency === v ? "selected" : ""}>${l}</option>`).join("")}</select>
           </div>
           <div class="table-wrap" id="onair"></div>
         </div>
-        ${d.recently_ended.length ? `<div class="panel"><div class="panel-head"><h2>Sortis d'antenne (7 derniers jours)</h2><span class="muted small">à relancer commercialement</span></div>
-          <div class="table-wrap"><table><tbody>${d.recently_ended.map((s) => `<tr class="click row-expired" data-spot="${s.id}">
-            <td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)} · ${esc(s.campaign_name)}</div></td>
+        ${d.recently_ended.length ? `<div class="panel"><div class="panel-head"><h2>Sorties d'antenne (7 derniers jours)</h2><span class="muted small">à relancer commercialement</span></div>
+          <div class="table-wrap"><table><tbody>${d.recently_ended.map((s) => `<tr class="click row-expired" data-prod="${s.id}">
+            <td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}${s.campaign_name ? " · " + esc(s.campaign_name) : ""}</div></td>
             <td class="end-date">${fmtDate(s.end_date)}</td><td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
         ${d.upcoming.length ? `<div class="panel"><div class="panel-head"><h2>Prochaines entrées à l'antenne</h2></div>
-          <div class="table-wrap"><table><tbody>${d.upcoming.map((s) => `<tr class="click" data-spot="${s.id}">
+          <div class="table-wrap"><table><tbody>${d.upcoming.map((s) => `<tr class="click" data-prod="${s.id}">
             <td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}</div></td>
-            <td>Début <b>${fmtDate(s.start_date)}</b></td><td>${statusBadge(s.effective_status)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+            <td>Début <b>${fmtDate(s.start_date)}</b></td><td>${diffBadge(s.diffusion_status)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
       </div>
       <div>
         <div class="panel">
           <div class="panel-head"><h2>Traitement des derniers courriers</h2><div class="spacer"></div>
-            ${can.production() ? `<button class="btn small" id="dash-mail">＋ Courrier</button>` : ""}<a href="#/courrier" class="small">Tout voir →</a></div>
+            ${can.courrier() ? `<button class="btn small" id="dash-mail">＋ Courrier</button>` : ""}<a href="#/courrier" class="small">Tout voir →</a></div>
           <div class="mail-list compact">${mails.items.length ? mails.items.map(mailRow).join("") : `<div class="empty">Aucun courrier enregistré</div>`}</div>
         </div>
         <div class="panel">
@@ -399,7 +424,7 @@ async function viewDashboard(view) {
           <div class="panel-head"><h2>Alertes de programmation</h2></div>
           ${d.issues.length || d.overloads.length ? [
             ...d.overloads.map((o) => `<div class="issue"><span class="badge error">Écran saturé</span><span>${esc(d.slots[o.slot_id] || "")} — ${weekday(o.date)} ${fmtDate(o.date)} : <b class="num">${o.used_sec}s</b> / ${o.capacity_sec}s</span></div>`),
-            ...d.issues.map((i) => `<div class="issue click" data-spot="${i.spot_id}"><span class="badge ${i.level}">${i.level === "error" ? "Erreur" : "Attention"}</span><span><a>${esc(i.title)}</a> <span class="muted">(${esc(i.client_name)})</span><br><span class="small">${esc(i.msg)}</span></span></div>`),
+            ...d.issues.map((i) => `<div class="issue click" data-prod="${i.production_id}"><span class="badge ${i.level}">${i.level === "error" ? "Erreur" : "Attention"}</span><span><a>${esc(i.title)}</a> <span class="muted">(${esc(i.client_name)})</span><br><span class="small">${esc(i.msg)}</span></span></div>`),
           ].join("") : `<div class="empty">✓ Aucune incohérence détectée</div>`}
         </div>
       </div>
@@ -409,14 +434,14 @@ async function viewDashboard(view) {
     let list = d.on_air.filter((s) => (!f.media || s.media === f.media) && (!f.client || String(s.client_id) === String(f.client)));
     if (f.urgency === "soon") list = list.filter((s) => ["today", "critical", "warning"].includes(s.expiry.level));
     if (f.urgency === "crit") list = list.filter((s) => ["today", "critical"].includes(s.expiry.level));
-    $("#onair").innerHTML = list.length ? `<table><thead><tr><th>Support</th><th>Spot</th><th>Créneaux</th><th>Début</th><th>Sortie d'antenne</th><th>Échéance</th></tr></thead><tbody>
-      ${list.map((s) => `<tr class="click" data-spot="${s.id}">
+    $("#onair").innerHTML = list.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Écrans</th><th>Début</th><th>Sortie d'antenne</th><th>Échéance</th></tr></thead><tbody>
+      ${list.map((s) => `<tr class="click" data-prod="${s.id}">
         <td>${mediaBadge(s.media)}</td>
-        <td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)} · ${esc(s.reference || "")} · ${s.duration_sec}s</div></td>
+        <td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}${s.reference ? " · " + esc(s.reference) : ""} · ${s.duration_sec}s</div></td>
         <td class="small">${s.placements.map((p) => esc(p.slot_name) + (p.passages_per_day > 1 ? ` ×${p.passages_per_day}` : "")).join("<br>") || "—"}</td>
         <td class="num">${fmtDate(s.start_date)}</td>
         <td class="end-date">${fmtDate(s.end_date)}</td>
-        <td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun spot ne correspond aux filtres</div>`;
+        <td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production à l'antenne ne correspond aux filtres</div>`;
     bindRows(view);
   };
   drawOnAir();
@@ -424,8 +449,8 @@ async function viewDashboard(view) {
   $("#f-client").onchange = (e) => { f.client = e.target.value; drawOnAir(); };
   $("#f-urg").onchange = (e) => { f.urgency = e.target.value; drawOnAir(); };
   $$("[data-go]", view).forEach((el) => el.onclick = () => go(el.dataset.go));
+  $$("[data-go-ev]", view).forEach((el) => el.onclick = () => go("#/evenements"));
   $$("[data-urg]", view).forEach((el) => el.onclick = () => { f.urgency = "soon"; $("#f-urg").value = "soon"; drawOnAir(); });
-  $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
   $("#new-prod") && ($("#new-prod").onclick = () => productionForm());
   $("#dash-mail") && ($("#dash-mail").onclick = () => mailForm());
   bindRows(view);
@@ -441,7 +466,8 @@ function stepper(p) {
 function prodItem(p) {
   return `<div class="prod-item" data-prod="${p.id}">
     <div class="row">${mediaBadge(p.media)}<span class="name">${esc(p.title)}</span><span class="spacer" style="flex:1"></span><span class="badge ${p.alert.level}">${esc(p.alert.label)}</span></div>
-    <div class="meta">${esc(p.client_name)} · ${esc(p.format || "format ?")} · Resp. ${esc(p.responsible || "—")} · Échéance <b>${fmtDate(p.deadline)}</b></div>
+    <div class="meta">${esc(p.client_name)} · ${esc(p.format || "format ?")} · Resp. ${esc(p.responsible || "—")} · Échéance <b>${fmtDate(p.deadline)}</b>
+      ${p.start_date ? ` · ${diffBadge(p.diffusion_status)} dès le ${fmtDate(p.start_date)}` : ""}</div>
     ${stepper(p)}${voChips(p)}</div>`;
 }
 
@@ -453,8 +479,12 @@ function voChips(p, force = false) {
 }
 
 function bindRows(root) {
-  $$("[data-spot]", root).forEach((el) => el.onclick = (e) => { e.stopPropagation(); openSpot(Number(el.dataset.spot)).catch((err) => toast(el.dataset.hist ? "Ce spot a été supprimé depuis : il ne reste que son historique de diffusion." : err.message, "error")); });
-  $$("[data-prod]", root).forEach((el) => el.onclick = (e) => { if (e.target.closest("[data-move]")) return; openProduction(Number(el.dataset.prod)); });
+  $$("[data-prod]", root).forEach((el) => el.onclick = (e) => {
+    if (e.target.closest("[data-move]")) return;
+    e.stopPropagation();
+    if (el.dataset.prod === "0") return toast("Cette diffusion est antérieure à la v1.4 et sa fiche n'existe plus : il ne reste que l'historique.", "error");
+    openProduction(Number(el.dataset.prod)).catch((err) => toast(el.dataset.hist ? "Cette production a été supprimée depuis : il ne reste que son historique de diffusion." : err.message, "error"));
+  });
 }
 
 // ====================================================================== Planning
@@ -478,13 +508,20 @@ async function viewPlanning(view) {
     : P.view === "day" ? `${weekday(iso(start))} ${fmtDate(iso(start))}` : `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}`;
   const month = P.view === "month";
 
-  const groups = [["TV", "Télévision"], ["RADIO", "Radio"]].map(([m, label]) => [label, data.slots.filter((s) => s.media === m)]).filter(([, l]) => l.length);
+  const supCodes = [...R("supports").map((x) => x.code), ...data.slots.map((x) => x.media)].filter((c, i, a) => a.indexOf(c) === i);
+  const groups = supCodes.map((m) => [supName(m), data.slots.filter((s) => s.media === m)]).filter(([, l]) => l.length);
+  const evs = data.events || {};
   const head = data.days.map((d) => {
     const dt = parseISO(d), we = dt.getDay() === 0 || dt.getDay() === 6;
-    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "past" : ""}" ${hist.has(d) ? 'title="Jour passé : historique figé de la programmation"' : ""}>${month ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}</th>`;
+    const ev = evs[d] || [];
+    const tip = [hist.has(d) ? "Jour passé : historique figé de la programmation" : "", data.hijri?.[d] ? `Calendrier hégirien : ${data.hijri[d]}` : "",
+      ...ev.map((e) => `★ ${e.name}${e.days > 1 ? ` (jour ${e.day}/${e.days})` : ""}`)].filter(Boolean).join("\n");
+    const marks = ev.length ? (month ? `<div class="ev-dots">${ev.map((e) => `<i style="--ec:${esc(e.color)}"></i>`).join("")}</div>`
+      : ev.map((e) => `<div class="ev-mark" style="--ec:${esc(e.color)}">${e.first || data.days[0] === d ? esc(e.name) : "…"}${e.days > 1 ? ` <span>${e.day}/${e.days}</span>` : ""}</div>`).join("")) : "";
+    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "past" : ""} ${ev.length ? "has-ev" : ""}" title="${esc(tip)}">${month ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}${marks}</th>`;
   }).join("");
   const body = groups.map(([label, slots]) => `<tr class="group"><td colspan="${data.days.length + 1}">${label}</td></tr>` + slots.map((s) => `<tr>
-    <td class="slot-col"><div class="slot-name">${esc(s.name)}${s.history_only ? ` <span class="badge none" title="Écran désactivé ou modifié depuis : affiché pour l'historique">historique</span>` : ""}</div><div class="slot-meta">${esc(CAT_LABEL[s.category])}${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ""} · ${s.capacity_sec}s</div></td>
+    <td class="slot-col"><div class="slot-name">${esc(s.name)}${s.history_only ? ` <span class="badge none" title="Écran désactivé ou modifié depuis : affiché pour l'historique">historique</span>` : ""}</div><div class="slot-meta">${esc(catName(s.category))}${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ""} · ${s.capacity_sec}s</div></td>
     ${data.days.map((d) => {
       const c = cells.get(`${d}|${s.id}`); const dt = parseISO(d); const we = dt.getDay() === 0 || dt.getDay() === 6;
       const cls = `cell ${c?.overload ? "overload" : ""} ${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "hist" : ""}`;
@@ -494,39 +531,41 @@ async function viewPlanning(view) {
         const err = c.items.some((i) => i.has_error);
         return `<td class="${cls}"><span class="mcount ${c.overload ? "over" : err ? "err" : ""}" title="${esc(tip)}\n${c.used_sec}s / ${c.capacity_sec}s" data-cell="${d}|${s.id}">${c.items.length}</span></td>`;
       }
-      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${i.status} ${i.has_error ? "err" : ""} ${i.history ? "hist" : ""}" data-spot="${i.spot_id}" ${i.history ? 'data-hist="1"' : ""} title="${i.history ? "Historique — " : ""}${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}">${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
+      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${DIFF_CLS[i.status] || ""} ${i.has_error ? "err" : ""} ${i.history ? "hist" : ""}" data-prod="${i.production_id}" ${i.history ? 'data-hist="1"' : ""} title="${i.history ? "Historique — " : ""}${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}${i.history ? "" : " — " + esc(DIFF_LABEL[i.status] || "")}">${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
         <div class="fill ${c.overload ? "over" : ""}">${c.used_sec}/${c.capacity_sec}s</div></td>`;
     }).join("")}</tr>`).join("")).join("");
 
   view.innerHTML = `
     <div class="page-head"><h1>Planning prévisionnel de diffusion</h1><div class="spacer"></div>
-      ${can.admin() && hasPast ? `<button class="btn no-print" id="p-rebuild" title="Recalcule les jours passés de la période à partir des spots actuels (correction d'une erreur de saisie)">↻ Recalculer l'historique</button>` : ""}
+      ${can.admin() && hasPast ? `<button class="btn no-print" id="p-rebuild" title="Recalcule les jours passés de la période à partir des productions actuelles (correction d'une erreur de saisie)">↻ Recalculer l'historique</button>` : ""}
+      ${can.events() ? `<button class="btn no-print" id="p-events">★ Événements</button>` : ""}
       <button class="btn no-print" id="p-print">🖨 Imprimer</button>
-      ${can.commercial() ? `<button class="btn primary" id="new-spot">+ Programmer un spot</button>` : ""}</div>
-    ${printHead("Planning prévisionnel de diffusion", `${title}${P.media ? " · " + (P.media === "TV" ? "Télévision" : "Radio") : ""}${P.client ? " · " + (clients.find((c) => String(c.id) === String(P.client))?.name || "") : ""}`)}
+      ${can.diffusion() ? `<button class="btn primary" id="new-diff">+ Programmer une production</button>` : ""}</div>
+    ${planEventsBanner(data)}
+    ${printHead("Planning prévisionnel de diffusion", `${title}${P.media ? " · " + supName(P.media) : ""}${P.client ? " · " + (clients.find((c) => String(c.id) === String(P.client))?.name || "") : ""}`)}
     <div class="toolbar">
       <div class="seg" id="p-view">${[["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <button class="btn" id="p-prev">◀</button><button class="btn" id="p-today">Aujourd'hui</button><button class="btn" id="p-next">▶</button>
       <input type="date" id="p-date" value="${iso(start)}">
       <b style="font-size:15px">${esc(title)}</b>
       <div class="spacer"></div>
-      <div class="seg" id="p-media">${[["", "TV + Radio"], ["TV", "TV"], ["RADIO", "Radio"]].map(([v, l]) => `<button data-v="${v}" class="${P.media === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      ${supportSeg("p-media", P.media, "Tous supports")}
       <select id="p-client"><option value="">Tous les clients</option>${clients.map((c) => `<option value="${c.id}" ${String(P.client) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     </div>
     <div class="panel">
       <div class="plan-wrap"><table class="plan ${month ? "month" : ""}"><thead><tr><th class="slot-col">Créneau / écran</th>${head}</tr></thead>
       <tbody>${body || `<tr><td colspan="${data.days.length + 1}" class="empty">Aucun créneau actif</td></tr>`}</tbody></table></div>
       <div class="panel-body legend">
-        <span style="--c:var(--ok)">En cours / validé</span><span style="--c:var(--warn)">Validé, pas encore démarré</span>
-        <span style="--c:var(--accent)">En production (non validé)</span><span style="--c:var(--bad)">Incohérence / écran saturé</span>
-        <span style="--c:#94a3b8">Jour passé : historique figé</span>
-        <span class="muted">Chiffres : secondes programmées / capacité de l'écran. Les jours passés restent tels qu'ils étaient programmés, même si un spot est ensuite modifié, archivé ou supprimé.</span>
+        <span style="--c:var(--ok)">À l'antenne (prête)</span><span style="--c:var(--warn)">Prête, pas encore démarrée</span>
+        <span style="--c:var(--accent)">Programmée mais pas encore prête</span><span style="--c:var(--bad)">Incohérence / écran saturé</span>
+        <span style="--c:#94a3b8">Jour passé : historique figé</span><span style="--c:#0d9488">★ Événement annuel</span>
+        <span class="muted">Chiffres : secondes programmées / capacité de l'écran. Les jours passés restent tels qu'ils étaient programmés, même si une production est ensuite modifiée, archivée ou supprimée.</span>
       </div>
     </div>
-    <div class="panel"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) spot</span></div>
+    <div class="panel"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) de programmation</span></div>
       ${data.overloads.length || data.issues.length ? [
         ...data.overloads.map((o) => `<div class="issue"><span class="badge error">Écran saturé</span><span>${esc(data.slots.find((s) => s.id === o.slot_id)?.name)} — ${weekday(o.date)} ${fmtDate(o.date)} : <b class="num">${o.used_sec}s</b> programmées pour ${o.capacity_sec}s disponibles</span></div>`),
-        ...data.issues.map((i) => `<div class="issue" data-spot="${i.spot_id}" style="cursor:pointer"><span class="badge ${i.level}">${i.level === "error" ? "Erreur" : "Attention"}</span><span><a>${esc(i.title)}</a> <span class="muted">(${esc(i.client_name)})</span> — ${esc(i.msg)}</span></div>`),
+        ...data.issues.map((i) => `<div class="issue" data-prod="${i.production_id}" style="cursor:pointer"><span class="badge ${i.level}">${i.level === "error" ? "Erreur" : "Attention"}</span><span><a>${esc(i.title)}</a> <span class="muted">(${esc(i.client_name)})</span> — ${esc(i.msg)}</span></div>`),
       ].join("") : `<div class="empty">✓ Aucun chevauchement ni incohérence sur la période</div>`}
     </div>`;
 
@@ -545,212 +584,81 @@ async function viewPlanning(view) {
   $("#p-rebuild") && ($("#p-rebuild").onclick = async () => {
     const yesterday = iso(addDays(new Date(), -1));
     const to = iso(end) < today ? iso(end) : yesterday;
-    if (!(await confirmBox(`Recalculer l'historique du ${fmtDate(iso(start))} au ${fmtDate(to)} à partir des spots tels qu'ils sont aujourd'hui ? L'historique figé de ces jours sera remplacé (à n'utiliser que pour corriger une erreur de saisie).`, "Recalculer", "primary"))) return;
+    if (!(await confirmBox(`Recalculer l'historique du ${fmtDate(iso(start))} au ${fmtDate(to)} à partir des productions telles qu'elles sont aujourd'hui ? L'historique figé de ces jours sera remplacé (à n'utiliser que pour corriger une erreur de saisie).`, "Recalculer", "primary"))) return;
     try { const r = await api("POST", `/api/planning/history/rebuild?start=${iso(start)}&end=${to}`); toast(`Historique recalculé (${r.days} jour(s))`, "ok"); render(); } catch (e) { toast(e.message, "error"); }
   });
   $("#p-date").onchange = (e) => { if (e.target.value) { P.start = e.target.value; render(); } };
-  $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
+  $("#new-diff") && ($("#new-diff").onclick = () => pickForDiffusion());
+  $("#p-events") && ($("#p-events").onclick = () => go("#/evenements"));
   $$("[data-cell]", view).forEach((el) => el.onclick = () => { P.view = "day"; P.start = el.dataset.cell.split("|")[0]; render(); });
   bindRows(view);
 }
 
-// ====================================================================== Spots
-async function viewSpots(view) {
-  const f = S.filters.spots || (S.filters.spots = { q: "", media: "", status: "", archived: false });
-  const spots = await GET(`/api/spots?archived=${f.archived}`);
-  view.innerHTML = `
-    <div class="page-head"><h1>Spots TV & Radio</h1><div class="spacer"></div>
-      ${can.commercial() ? `<button class="btn primary" id="new-spot">+ Nouveau spot</button>` : ""}</div>
-    <div class="toolbar">
-      <input type="search" id="s-q" placeholder="Filtrer : titre, référence, client, campagne…" value="${esc(f.q)}" style="min-width:300px">
-      <div class="seg" id="s-media">${[["", "Tous"], ["TV", "TV"], ["RADIO", "Radio"]].map(([v, l]) => `<button data-v="${v}" class="${f.media === v ? "on" : ""}">${l}</button>`).join("")}</div>
-      <select id="s-status"><option value="">Tous les statuts</option>${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${f.status === v ? "selected" : ""}>${l}</option>`).join("")}<option value="ALERT" ${f.status === "ALERT" ? "selected" : ""}>⚠ Avec alerte</option></select>
-      <label class="inline"><input type="checkbox" id="s-arch" ${f.archived ? "checked" : ""}> Archivés</label>
-      <div class="spacer"></div><span class="muted small" id="s-count"></span>
-    </div>
-    <div class="panel table-wrap" id="s-table"></div>`;
-  const draw = () => {
-    const q = f.q.toLowerCase();
-    const list = spots.filter((s) => (!f.media || s.media === f.media)
-      && (!f.status || (f.status === "ALERT" ? s.issues.length > 0 : s.effective_status === f.status))
-      && (!q || [s.title, s.reference, s.client_name, s.campaign_name].join(" ").toLowerCase().includes(q)));
-    $("#s-count").textContent = `${list.length} spot(s)`;
-    $("#s-table").innerHTML = list.length ? `<table><thead><tr><th>Support</th><th>Référence</th><th>Spot</th><th>Durée</th><th>Créneaux</th><th>Jours</th><th>Période</th><th>Statut</th><th>Échéance</th></tr></thead><tbody>
-      ${list.map((s) => `<tr class="click ${s.expiry.level === "expired" ? "row-expired" : ""}" data-spot="${s.id}">
-        <td>${mediaBadge(s.media)}</td><td class="num small">${esc(s.reference || "—")}</td>
-        <td><div class="title">${esc(s.title)} ${s.issues.some((i) => i.level === "error") ? `<span class="badge error" title="${esc(s.issues.map((i) => i.msg).join("\n"))}">⚠</span>` : ""}</div><div class="sub">${esc(s.client_name)} · ${esc(s.campaign_name)}</div></td>
-        <td class="num">${s.duration_sec}s</td>
-        <td class="small">${s.placements.map((p) => esc(p.slot_name) + (p.passages_per_day > 1 ? ` ×${p.passages_per_day}` : "")).join("<br>") || "—"}</td>
-        <td class="num small">${daysMask(s.active_days)}</td>
-        <td class="num small">${fmtDate(s.start_date)} → <b>${fmtDate(s.end_date)}</b></td>
-        <td>${statusBadge(s.effective_status)}</td><td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>`
-      : `<div class="empty">Aucun spot</div>`;
-    bindRows(view);
-  };
-  draw();
-  $("#s-q").oninput = debounce((e) => { f.q = e.target.value; draw(); }, 120);
-  $$("#s-media button").forEach((b) => b.onclick = () => { f.media = b.dataset.v; $$("#s-media button").forEach((x) => x.classList.toggle("on", x === b)); draw(); });
-  $("#s-status").onchange = (e) => { f.status = e.target.value; draw(); };
-  $("#s-arch").onchange = (e) => { f.archived = e.target.checked; render(); };
-  $("#new-spot") && ($("#new-spot").onclick = () => spotForm());
-}
-
-async function openSpot(id) {
-  const s = await GET(`/api/spots/${id}`);
-  const btns = [];
-  if (can.admin()) {
-    btns.push({ label: s.archived ? "Désarchiver" : "Archiver", left: true, action: async () => { await api("POST", `/api/spots/${id}/archive?archived=${!s.archived}`); toast("Fait", "ok"); } });
-    btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
-      if (!(await confirmBox(`Supprimer définitivement le spot « ${s.title} » ?`, "Supprimer"))) return false;
-      await api("DELETE", `/api/spots/${id}`); toast("Spot supprimé", "ok"); } });
-  }
-  if (can.commercial()) {
-    btns.push({ label: "Dupliquer", action: () => { spotForm({ ...s, id: null, title: s.title + " (copie)" }); } });
-    btns.push({ label: "Modifier", cls: "primary", action: () => { spotForm(s); } });
-  } else btns.push({ label: "Fermer" });
-  modal({
-    title: s.title, wide: true, buttons: btns,
-    body: `<div class="detail-grid" style="grid-template-columns:1fr 1fr">
-      <dl class="props">
-        <dt>Client</dt><dd><a href="#/clients/${s.client_id}" data-close-link>${esc(s.client_name)}</a></dd>
-        <dt>Campagne</dt><dd>${esc(s.campaign_name)}</dd>
-        <dt>Support</dt><dd>${mediaBadge(s.media)}</dd>
-        <dt>Référence</dt><dd class="num">${esc(s.reference || "—")}</dd>
-        <dt>Durée</dt><dd>${s.duration_sec} s</dd>
-        <dt>Statut</dt><dd>${statusBadge(s.effective_status)} ${s.effective_status !== s.status ? `<span class="muted small">(saisi : ${STATUS_LABEL[s.status]})</span>` : ""}</dd>
-        <dt>Production</dt><dd>${s.production_id ? `<a data-open-prod="${s.production_id}">${esc(s.production_title)}</a> · ${esc(STAGE_LABEL[s.production_stage])}` : "—"}</dd>
-      </dl>
-      <dl class="props">
-        <dt>Début</dt><dd class="num">${fmtDate(s.start_date)}</dd>
-        <dt>Sortie d'antenne</dt><dd><span class="end-date">${fmtDate(s.end_date)}</span> ${expiryBadge(s.expiry)}</dd>
-        <dt>Jours actifs</dt><dd class="num">${daysMask(s.active_days)}</dd>
-        <dt>Créneaux</dt><dd>${s.placements.map((p) => `${esc(p.slot_name)} <span class="muted small">${esc(CAT_LABEL[p.slot_category])}${p.start_time ? " · " + p.start_time : ""}</span> — ${p.passages_per_day} passage(s)/jour`).join("<br>") || "—"}</dd>
-        <dt>Notes</dt><dd>${esc(s.notes || "—")}</dd>
-        <dt>Historique</dt><dd>${s.history?.days ? `${s.history.days} jour(s) de diffusion passés · ${s.history.passages} passage(s) <span class="muted small">(du ${fmtDate(s.history.first)} au ${fmtDate(s.history.last)})</span>` : `<span class="muted">Aucun jour passé</span>`}</dd>
-      </dl></div>
-      ${s.issues.length ? `<div class="issues-box">${s.issues.map((i) => `<div class="${i.level}">${i.level === "error" ? "⛔" : "⚠"} ${esc(i.msg)}</div>`).join("")}</div>` : ""}
-      <h3 style="margin-top:14px">Courriers liés à ce spot</h3><div id="spot-mails" class="muted small">Chargement…</div>`,
-    onMount: (el, close) => {
-      linkedMails($("#spot-mails", el), { spot_id: s.id });
-      $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close));
-      $$("[data-open-prod]", el).forEach((a) => a.onclick = () => { close(); openProduction(Number(a.dataset.openProd)); });
-    },
-  });
-}
-
-async function spotForm(spot = null, preset = {}) {
-  const [campaigns, slots, productions] = await Promise.all([ref("campaigns", true), ref("slots"), ref("productions", true)]);
-  if (!campaigns.length) { toast("Créez d'abord un client et une campagne.", "error"); return; }
-  const s = spot || { media: "TV", duration_sec: 30, status: "EN_PRODUCTION", active_days: "1111111", start_date: iso(new Date()), end_date: iso(addDays(new Date(), 13)), placements: [], ...preset };
-  const isEdit = !!s.id;
-  const campOpts = campaigns.map((c) => `<option value="${c.id}" data-client="${c.client_id}" ${c.id === s.campaign_id ? "selected" : ""}>${esc(c.client_name)} — ${esc(c.name)}</option>`).join("");
-  const placed = new Map((s.placements || []).map((p) => [p.slot_id, p.passages_per_day]));
-  const body = `<div class="form-grid">
-    <label class="full">Client — Campagne *<select name="campaign_id">${campOpts}</select></label>
-    <label>Titre du spot *<input name="title" value="${esc(s.title || "")}" required></label>
-    <label>Référence<input name="reference" value="${esc(s.reference || "")}" placeholder="ex. BH-TV-01"></label>
-    <label>Support *<div class="seg" id="sf-media"><button type="button" data-v="TV">Télévision</button><button type="button" data-v="RADIO">Radio</button></div></label>
-    <label>Durée (secondes) *<input name="duration_sec" type="number" min="1" max="600" value="${s.duration_sec}" list="durations"><datalist id="durations"><option value="10"><option value="15"><option value="20"><option value="30"><option value="45"><option value="60"></datalist></label>
-    <label>Début de diffusion *<input name="start_date" type="date" value="${s.start_date}"></label>
-    <label>Fin de diffusion (sortie d'antenne) *<input name="end_date" type="date" value="${s.end_date}"></label>
-    <label>Statut<select name="status">${Object.entries(STATUS_LABEL).map(([v, l]) => `<option value="${v}" ${s.status === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    <label>Fiche de production liée<select name="production_id"></select></label>
-    <label class="full">Jours de diffusion<div class="days">${DAYS.map((d, i) => `<label><input type="checkbox" data-day="${i}" ${s.active_days[i] === "1" ? "checked" : ""}><span>${d}</span></label>`).join("")}
-      <button type="button" class="btn small ghost" data-days="1111111">Tous</button><button type="button" class="btn small ghost" data-days="1111100">Semaine</button><button type="button" class="btn small ghost" data-days="0000011">Week-end</button></div></label>
-    <div class="full"><label style="margin-bottom:4px">Créneaux / positions et rotation (passages par jour)</label><div class="slot-pick" id="sf-slots"></div></div>
-    <label class="full">Notes<textarea name="notes">${esc(s.notes || "")}</textarea></label>
-  </div><div class="form-error" style="margin-top:12px"></div>`;
-
-  let media = s.media;
-  const m = modal({
-    title: isEdit ? `Modifier le spot « ${s.title} »` : "Nouveau spot", wide: true, body,
-    buttons: [{ label: "Annuler" }, { label: "Enregistrer", cls: "primary", action: async (el) => {
-      const val = (n) => $(`[name=${n}]`, el).value.trim();
-      if (!val("title")) throw new Error("Le titre du spot est obligatoire");
-      const data = {
-        campaign_id: Number(val("campaign_id")), production_id: val("production_id") ? Number(val("production_id")) : null,
-        media, title: val("title"), reference: val("reference"), duration_sec: Number(val("duration_sec")),
-        status: val("status"), start_date: val("start_date"), end_date: val("end_date"), notes: val("notes"),
-        active_days: $$("[data-day]", el).map((c) => (c.checked ? "1" : "0")).join(""),
-        placements: $$("[data-slot]", el).filter((c) => c.checked).map((c) => ({ slot_id: Number(c.dataset.slot), passages_per_day: Number($(`[data-pass="${c.dataset.slot}"]`, el).value) || 1 })),
-      };
-      if (!data.start_date || !data.end_date) throw new Error("Les dates de diffusion sont obligatoires");
-      if (data.end_date < data.start_date) throw new Error("Période invalide : la date de fin précède la date de début");
-      if (!data.active_days.includes("1")) throw new Error("Sélectionnez au moins un jour de diffusion");
-      if (data.status !== "EN_PRODUCTION" && !data.placements.length && !(await confirmBox("Aucun créneau n'est sélectionné : le spot n'apparaîtra pas dans le planning. Continuer ?", "Continuer", "primary"))) return false;
-      const saved = await api(isEdit ? "PUT" : "POST", isEdit ? `/api/spots/${s.id}` : "/api/spots", data);
-      const errs = saved.issues.filter((i) => i.level === "error");
-      toast(errs.length ? `Enregistré avec alerte : ${errs[0].msg}` : "Spot enregistré", errs.length ? "error" : "ok");
-    } }],
-  });
-  const el = m.el;
-  const drawSlots = () => {
-    $$("#sf-media button", el).forEach((b) => b.classList.toggle("on", b.dataset.v === media));
-    const list = slots.filter((x) => x.media === media && (x.active || placed.has(x.id)));
-    const cats = media === "TV" ? ["AVANT_JT", "APRES_JT", "PROGRAMME"] : ["RADIO"];
-    $("#sf-slots", el).innerHTML = cats.map((c) => {
-      const l = list.filter((x) => x.category === c);
-      return l.length ? `<div class="gh">${CAT_LABEL[c]}</div>` + l.map((x) => `<label class="srow"><input type="checkbox" data-slot="${x.id}" ${placed.has(x.id) ? "checked" : ""}>
-        <span class="grow">${esc(x.name)} <span class="muted small">${x.start_time ? `${x.start_time}–${x.end_time}` : ""} · capacité ${x.capacity_sec}s</span></span>
-        <input type="number" min="1" max="50" data-pass="${x.id}" value="${placed.get(x.id) || 1}" title="Passages par jour"> /jour</label>`).join("") : "";
-    }).join("") || `<div class="empty">Aucun créneau ${media} actif — configurez-les dans « Créneaux & écrans ».</div>`;
-    $$("[data-slot]", el).forEach((c) => c.onchange = () => { if (c.checked) placed.set(Number(c.dataset.slot), 1); else placed.delete(Number(c.dataset.slot)); });
-  };
-  const drawProds = () => {
-    const opt = $("[name=campaign_id]", el).selectedOptions[0];
-    const clientId = Number(opt?.dataset.client);
-    const list = productions.filter((p) => p.client_id === clientId);
-    $("[name=production_id]", el).innerHTML = `<option value="">— Aucune —</option>` + list.map((p) => `<option value="${p.id}" ${p.id === s.production_id ? "selected" : ""}>${esc(p.title)} (${esc(STAGE_SHORT[p.stage])})</option>`).join("");
-  };
-  $$("#sf-media button", el).forEach((b) => b.onclick = () => { media = b.dataset.v; drawSlots(); });
-  $$("[data-days]", el).forEach((b) => b.onclick = () => $$("[data-day]", el).forEach((c, i) => c.checked = b.dataset.days[i] === "1"));
-  $("[name=campaign_id]", el).onchange = drawProds;
-  $("[name=production_id]", el).addEventListener("change", (e) => {
-    const p = productions.find((x) => x.id === Number(e.target.value));
-    if (p && p.media !== media) { media = p.media; drawSlots(); }
-  });
-  drawSlots(); drawProds();
-}
-
-// ====================================================================== Productions
+// ====================================================================== Productions & diffusion
+// Une production = la fiche de réalisation (étapes, voix off, format, support…) ET sa programmation
+// à l'antenne (période, jours, écrans). Plus de « spot » séparé : c'était la même chose.
 async function viewProductions(view) {
-  const f = S.filters.prod || (S.filters.prod = { q: "", media: "", archived: false });
+  const f = S.filters.prod || (S.filters.prod = { q: "", media: "", archived: false, mode: "diffusion", diff: "" });
   const list = await GET(`/api/productions?archived=${f.archived}`);
   view.innerHTML = `
-    <div class="page-head"><h1>Productions</h1><span class="muted">Réalisation · Montage · Studio</span><div class="spacer"></div>
-      ${can.production() ? `<button class="btn primary" id="new-prod">+ Nouvelle production</button>` : ""}</div>
+    <div class="page-head"><h1>Productions & diffusion</h1><span class="muted">Réalisation · Studio · Programmation à l'antenne</span><div class="spacer"></div>
+      ${can.productions() ? `<button class="btn primary" id="new-prod">+ Nouvelle production</button>` : ""}</div>
     <div class="toolbar">
-      <input type="search" id="p-q" placeholder="Filtrer : titre, client, responsable…" value="${esc(f.q)}" style="min-width:280px">
-      <div class="seg" id="p-media">${[["", "Tous"], ["TV", "TV"], ["RADIO", "Radio"]].map(([v, l]) => `<button data-v="${v}" class="${f.media === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="seg" id="p-mode">${[["diffusion", "▦ Liste & diffusion"], ["etapes", "✎ Étapes de production"]].map(([v, l]) => `<button data-v="${v}" class="${f.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <input type="search" id="p-q" placeholder="Filtrer : titre, référence, client, campagne, responsable…" value="${esc(f.q)}" style="min-width:280px">
+      ${supportSeg("p-media", f.media)}
+      ${f.mode === "diffusion" ? `<select id="p-diff"><option value="">Toutes les diffusions</option>${Object.entries(DIFF_LABEL).map(([v, l]) => `<option value="${v}" ${f.diff === v ? "selected" : ""}>${l}</option>`).join("")}<option value="ALERT" ${f.diff === "ALERT" ? "selected" : ""}>⚠ Avec alerte</option></select>` : ""}
       <label class="inline"><input type="checkbox" id="p-arch" ${f.archived ? "checked" : ""}> Archivées</label>
+      <div class="spacer"></div><span class="muted small" id="p-count"></span>
     </div>
-    <div class="kanban" id="kanban"></div>`;
+    <div id="p-body"></div>`;
   const draw = () => {
     const q = f.q.toLowerCase();
-    const items = list.filter((p) => (!f.media || p.media === f.media) && (!q || [p.title, p.client_name, p.responsible].join(" ").toLowerCase().includes(q)));
-    $("#kanban").innerHTML = STAGES.map((st, idx) => {
-      const col = items.filter((p) => p.stage === st);
-      return `<div class="kcol"><h3><span>${STAGE_LABEL[st]}</span><span>${col.length}</span></h3>
-        ${col.map((p) => `<div class="kcard" data-prod="${p.id}">
-          <div class="name">${esc(p.title)}</div>
-          <div class="meta">${esc(p.client_name)}<br>${esc(p.format || "")} · ${esc(p.responsible || "—")}</div>
-          ${voChips(p)}
-          <div class="foot">${mediaBadge(p.media)}<span class="badge ${p.alert.level}">${esc(p.alert.label)}</span>
-            ${can.production() && !f.archived ? `<span class="move">${idx > 0 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx - 1]}" title="Étape précédente">◀</button>` : ""}${idx < 4 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx + 1]}" title="Étape suivante : ${STAGE_LABEL[STAGES[idx + 1]]}">▶</button>` : ""}</span>` : ""}
-          </div></div>`).join("") || `<div class="muted small" style="padding:8px">—</div>`}</div>`;
-    }).join("");
+    let items = list.filter((p) => (!f.media || p.media === f.media) && (!q || [p.title, p.reference, p.client_name, p.campaign_name, p.responsible, p.format].join(" ").toLowerCase().includes(q)));
+    if (f.mode === "diffusion") {
+      if (f.diff === "ALERT") items = items.filter((p) => p.issues.length);
+      else if (f.diff) items = items.filter((p) => p.diffusion_status === f.diff);
+      items = [...items].sort((a, b) => (a.end_date || "9999").localeCompare(b.end_date || "9999") || a.title.localeCompare(b.title));
+      $("#p-count").textContent = `${items.length} production(s)`;
+      $("#p-body").innerHTML = `<div class="panel table-wrap">${items.length ? `<table><thead><tr><th>Support</th><th>Réf.</th><th>Production</th><th>Étape</th><th>Durée</th><th>Écrans</th><th>Jours</th><th>Période de diffusion</th><th>Diffusion</th><th>Échéance</th></tr></thead><tbody>
+        ${items.map((p) => `<tr class="click ${p.expiry.level === "expired" ? "row-expired" : ""}" data-prod="${p.id}">
+          <td>${mediaBadge(p.media)}</td><td class="num small">${esc(p.reference || "—")}</td>
+          <td><div class="title">${esc(p.title)} ${p.issues.some((i) => i.level === "error") ? `<span class="badge error" title="${esc(p.issues.map((i) => i.msg).join("\n"))}">⚠</span>` : ""}</div><div class="sub">${esc(p.client_name)}${p.campaign_name ? " · " + esc(p.campaign_name) : ""}${p.format ? " · " + esc(p.format) : ""}</div></td>
+          <td><span class="badge ${p.stage === "PRET" ? "ok" : "none"}">${esc(STAGE_SHORT[p.stage])}</span></td>
+          <td class="num">${p.duration_sec}s</td>
+          <td class="small">${p.placements.map((x) => esc(x.slot_name) + (x.passages_per_day > 1 ? ` ×${x.passages_per_day}` : "")).join("<br>") || "—"}</td>
+          <td class="num small">${p.start_date ? daysMask(p.active_days) : "—"}</td>
+          <td class="num small">${p.start_date ? `${fmtDate(p.start_date)} → <b>${fmtDate(p.end_date)}</b>` : "—"}</td>
+          <td>${diffBadge(p.diffusion_status)}</td><td>${p.start_date ? expiryBadge(p.expiry) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`}</div>`;
+    } else {
+      $("#p-count").textContent = `${items.length} production(s)`;
+      $("#p-body").innerHTML = `<div class="kanban">${STAGES.map((st, idx) => {
+        const col = items.filter((p) => p.stage === st);
+        return `<div class="kcol"><h3><span>${STAGE_LABEL[st]}</span><span>${col.length}</span></h3>
+          ${col.map((p) => `<div class="kcard" data-prod="${p.id}">
+            <div class="name">${esc(p.title)}</div>
+            <div class="meta">${esc(p.client_name)}<br>${esc(p.format || "")} · ${esc(p.responsible || "—")}</div>
+            ${voChips(p)}
+            <div class="foot">${mediaBadge(p.media)}<span class="badge ${p.alert.level}">${esc(p.alert.label)}</span>
+              ${p.start_date ? diffBadge(p.diffusion_status) : ""}
+              ${can.productions() && !f.archived ? `<span class="move">${idx > 0 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx - 1]}" title="Étape précédente">◀</button>` : ""}${idx < 4 ? `<button class="btn small" data-move="${p.id}" data-to="${STAGES[idx + 1]}" title="Étape suivante : ${STAGE_LABEL[STAGES[idx + 1]]}">▶</button>` : ""}</span>` : ""}
+            </div></div>`).join("") || `<div class="muted small" style="padding:8px">—</div>`}</div>`;
+      }).join("")}</div>`;
+      $$("[data-move]", view).forEach((b) => b.onclick = async (e) => {
+        e.stopPropagation();
+        const prod = list.find((x) => x.id === Number(b.dataset.move));
+        if (!(await confirmVoices(prod, b.dataset.to))) return;
+        try { await api("POST", `/api/productions/${b.dataset.move}/stage`, { stage: b.dataset.to }); toast(`Étape : ${STAGE_LABEL[b.dataset.to]}`, "ok"); }
+        catch (err) { toast(err.message, "error"); }
+      });
+    }
     bindRows(view);
-    $$("[data-move]", view).forEach((b) => b.onclick = async (e) => {
-      e.stopPropagation();
-      const prod = list.find((x) => x.id === Number(b.dataset.move));
-      if (!(await confirmVoices(prod, b.dataset.to))) return;
-      try { await api("POST", `/api/productions/${b.dataset.move}/stage`, { stage: b.dataset.to }); toast(`Étape : ${STAGE_LABEL[b.dataset.to]}`, "ok"); }
-      catch (err) { toast(err.message, "error"); }
-    });
   };
   draw();
   $("#p-q").oninput = debounce((e) => { f.q = e.target.value; draw(); }, 120);
   $$("#p-media button").forEach((b) => b.onclick = () => { f.media = b.dataset.v; $$("#p-media button").forEach((x) => x.classList.toggle("on", x === b)); draw(); });
+  $$("#p-mode button").forEach((b) => b.onclick = () => { f.mode = b.dataset.v; render(); });
+  $("#p-diff") && ($("#p-diff").onchange = (e) => { f.diff = e.target.value; draw(); });
   $("#p-arch").onchange = (e) => { f.archived = e.target.checked; render(); };
   $("#new-prod") && ($("#new-prod").onclick = () => productionForm());
 }
@@ -761,42 +669,64 @@ async function openProduction(id) {
   if (can.admin()) {
     btns.push({ label: p.archived ? "Désarchiver" : "Archiver", left: true, action: async () => { await api("POST", `/api/productions/${id}/archive?archived=${!p.archived}`); toast("Fait", "ok"); } });
     btns.push({ label: "Supprimer", cls: "danger", left: true, action: async () => {
-      if (!(await confirmBox(`Supprimer définitivement la production « ${p.title} » ?`, "Supprimer"))) return false;
+      if (!(await confirmBox(`Supprimer définitivement la production « ${p.title} » ? Ses jours de diffusion passés restent dans l'historique du planning.`, "Supprimer"))) return false;
       await api("DELETE", `/api/productions/${id}`); toast("Production supprimée", "ok"); } });
   }
-  if (can.commercial() && p.stage === "PRET") btns.push({ label: "Créer le spot", action: () => spotForm(null, { media: p.media, production_id: p.id, campaign_id: p.campaign_id, title: p.title, status: "VALIDE" }) });
-  if (can.production()) btns.push({ label: "Modifier", cls: "primary", action: () => productionForm(p) });
+  if (can.productions()) btns.push({ label: "Dupliquer", action: () => { productionForm(null, { ...p, title: p.title + " (copie)", stage: "BRIEF" }); } });
+  if (can.diffusion() && !p.archived) {
+    if (p.start_date && ["A_L_ANTENNE", "PROGRAMMEE", "EN_PRODUCTION"].includes(p.diffusion_status)) btns.push({ label: "Arrêter la diffusion", action: async () => {
+      if (!(await confirmBox(`Arrêter la diffusion de « ${p.title} » ? ${p.start_date <= iso(new Date()) ? "Le dernier jour de diffusion sera hier ; l'historique est conservé." : "La programmation à venir sera retirée."}`, "Arrêter", "danger"))) return false;
+      await api("POST", `/api/productions/${id}/stop`); toast("Diffusion arrêtée", "ok"); } });
+    btns.push({ label: p.start_date ? "Modifier la diffusion" : "Programmer la diffusion", action: () => { diffusionForm(p); } });
+  }
+  if (can.productions()) btns.push({ label: "Modifier", cls: "primary", action: () => productionForm(p) });
   else btns.push({ label: "Fermer" });
   const idx = STAGES.indexOf(p.stage);
+  const bh = p.broadcast_history;
   modal({
     title: p.title, wide: true, buttons: btns,
     body: `${stepper(p)}
-      ${can.production() ? `<div style="display:flex;gap:8px;margin:14px 0;flex-wrap:wrap;align-items:center">
+      ${can.productions() ? `<div style="display:flex;gap:8px;margin:14px 0;flex-wrap:wrap;align-items:center">
         <span class="small muted">Passer à l'étape :</span>${STAGES.map((st, i) => `<button class="btn small ${i === idx ? "primary" : ""}" data-stage="${st}" ${i === idx ? "disabled" : ""}>${STAGE_SHORT[st]}</button>`).join("")}
         <input id="stage-comment" placeholder="Commentaire (facultatif)" style="flex:1;min-width:160px"></div>` : `<div style="height:14px"></div>`}
       <div class="detail-grid" style="grid-template-columns:1fr 1fr">
         <dl class="props">
-          <dt>Client</dt><dd>${esc(p.client_name)}</dd><dt>Campagne</dt><dd>${esc(p.campaign_name || "—")}</dd>
-          <dt>Support</dt><dd>${mediaBadge(p.media)} ${esc(p.format)}</dd><dt>Responsable</dt><dd>${esc(p.responsible || "—")}</dd>
+          <dt>Client</dt><dd><a href="#/clients/${p.client_id}" data-close-link>${esc(p.client_name)}</a></dd><dt>Campagne</dt><dd>${esc(p.campaign_name || "—")}</dd>
+          <dt>Support</dt><dd>${mediaBadge(p.media)}</dd><dt>Format</dt><dd>${esc(p.format || "—")} · ${p.duration_sec} s</dd>
+          <dt>Référence</dt><dd class="num">${esc(p.reference || "—")}</dd>
+          <dt>Responsable</dt><dd>${esc(p.responsible || "—")}</dd>
           <dt>Échéance</dt><dd>${fmtDate(p.deadline)} <span class="badge ${p.alert.level}">${esc(p.alert.label)}</span></dd>
-          <dt>Spots liés</dt><dd>${p.spots.map((s) => `<a data-open-spot="${s.id}">${esc(s.title)}</a>`).join("<br>") || "—"}</dd>
         </dl>
-        <div><h3>Brief</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.brief || "—")}</p>
-          <h3>Livrables</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.deliverables || "—")}</p>
+        <div class="diff-box"><h3 style="margin-top:0">Diffusion à l'antenne ${diffBadge(p.diffusion_status)}</h3>
+          ${p.start_date ? `<dl class="props">
+            <dt>Période</dt><dd class="num">${fmtDate(p.start_date)} → <span class="end-date">${fmtDate(p.end_date)}</span> ${expiryBadge(p.expiry)}</dd>
+            <dt>Jours</dt><dd class="num">${daysMask(p.active_days)}</dd>
+            <dt>Écrans</dt><dd>${p.placements.map((x) => `${esc(x.slot_name)} <span class="muted small">${esc(catName(x.slot_category))}${x.start_time ? " · " + x.start_time : ""}</span> — ${x.passages_per_day} passage(s)/jour`).join("<br>") || "—"}</dd>
+            ${p.diffusion_notes ? `<dt>Notes</dt><dd>${esc(p.diffusion_notes)}</dd>` : ""}</dl>`
+            : `<p class="muted">Pas encore programmée.${can.diffusion() ? " Utilisez « Programmer la diffusion »." : ""}${p.stage !== "PRET" ? " Elle sera bonne à diffuser à l'étape « Prêt antenne »." : ""}</p>`}
+          <div class="small muted">Historique : ${bh?.days ? `${bh.days} jour(s) diffusé(s) · ${bh.passages} passage(s) (du ${fmtDate(bh.first)} au ${fmtDate(bh.last)})` : "aucun jour passé"}</div>
+        </div>
+      </div>
+      ${p.issues.length ? `<div class="issues-box">${p.issues.map((i) => `<div class="${i.level}">${i.level === "error" ? "⛔" : "⚠"} ${esc(i.msg)}</div>`).join("")}</div>` : ""}
+      <div class="detail-grid" style="grid-template-columns:1fr 1fr;margin-top:10px">
+        <div><h3>Brief</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.brief || "—")}</p></div>
+        <div><h3>Livrables</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.deliverables || "—")}</p>
           ${p.notes ? `<h3>Notes</h3><p style="white-space:pre-wrap;margin-top:0">${esc(p.notes)}</p>` : ""}</div>
       </div>
       <h3 style="margin-top:14px">Voix off</h3>
       <div id="vo-box"></div>
+      <h3 style="margin-top:14px">Courriers liés</h3><div id="prod-mails" class="muted small">Chargement…</div>
       <h3 style="margin-top:14px">Historique</h3>
-      <ul class="timeline">${p.history.map((h) => `<li><b>${h.from_stage === h.to_stage ? "Voix off" : esc(STAGE_LABEL[h.to_stage])}</b> ${h.from_stage && h.from_stage !== h.to_stage ? `<span class="muted">(depuis ${esc(STAGE_SHORT[h.from_stage])})</span>` : ""} — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
+      <ul class="timeline">${p.history.map((h) => `<li><b>${h.from_stage === h.to_stage ? (h.comment.startsWith("Voix off") ? "Voix off" : "Diffusion") : esc(STAGE_LABEL[h.to_stage])}</b> ${h.from_stage && h.from_stage !== h.to_stage ? `<span class="muted">(depuis ${esc(STAGE_SHORT[h.from_stage])})</span>` : ""} — ${esc(h.full_name || h.username || "système")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
     onMount: (el, close) => {
       drawVoices($("#vo-box", el), p);
+      linkedMails($("#prod-mails", el), { production_id: p.id });
+      $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close));
       $$("[data-stage]", el).forEach((b) => b.onclick = async () => {
         if (!(await confirmVoices(p, b.dataset.stage))) return;
         try { await api("POST", `/api/productions/${id}/stage`, { stage: b.dataset.stage, comment: $("#stage-comment", el).value }); close(); toast(`Étape : ${STAGE_LABEL[b.dataset.stage]}`, "ok"); openProduction(id); }
         catch (e) { toast(e.message, "error"); }
       });
-      $$("[data-open-spot]", el).forEach((a) => a.onclick = () => { close(); openSpot(Number(a.dataset.openSpot)); });
     },
   });
 }
@@ -808,7 +738,7 @@ async function confirmVoices(p, toStage) {
 
 /** Tableau des voix off avec cases à cocher, enregistrées immédiatement. */
 function drawVoices(box, p) {
-  const editable = can.production() && !p.archived;
+  const editable = can.productions() && !p.archived;
   const vo = p.voiceovers;
   const done = vo.filter((v) => v.recorded).length, req = vo.filter((v) => v.required).length;
   box.innerHTML = `<table class="vo-table"><thead><tr><th>Langue</th><th>Prévue</th><th>Enregistrée</th><th>Détail</th></tr></thead><tbody>
@@ -833,45 +763,156 @@ function drawVoices(box, p) {
   });
 }
 
-async function productionForm(p = null) {
-  const [clients, campaigns] = await Promise.all([ref("clients", true), ref("campaigns", true)]);
+/** Bloc « programmation à l'antenne » : période, jours, écrans du support (avec passages par jour). */
+function diffusionBlock(box, p, slots, getMedia) {
+  const placed = new Map((p.placements || []).map((x) => [x.slot_id, x.passages_per_day]));
+  const days = p.active_days || "1111111";
+  box.innerHTML = `<div class="form-grid">
+    <label>Début de diffusion<input name="d_start" type="date" value="${p.start_date || ""}"></label>
+    <label>Fin de diffusion (sortie d'antenne)<input name="d_end" type="date" value="${p.end_date || ""}"></label>
+    <label class="full">Jours de diffusion<div class="days">${DAYS.map((d, i) => `<label><input type="checkbox" data-day="${i}" ${days[i] === "1" ? "checked" : ""}><span>${d}</span></label>`).join("")}
+      <button type="button" class="btn small ghost" data-days="1111111">Tous</button><button type="button" class="btn small ghost" data-days="1111100">Semaine</button><button type="button" class="btn small ghost" data-days="0000011">Week-end</button></div></label>
+    <div class="full"><label style="margin-bottom:4px">Écrans / positions et rotation (passages par jour)</label><div class="slot-pick" data-slots></div></div>
+    <label class="full">Notes de diffusion<input name="d_notes" value="${esc(p.diffusion_notes || "")}" placeholder="ex. éviter les écrans du Ramadan…"></label>
+  </div>`;
+  const drawSlots = () => {
+    const media = getMedia();
+    const list = slots.filter((x) => x.media === media && (x.active || placed.has(x.id)));
+    const cats = [...new Set(list.map((x) => x.category))];
+    $("[data-slots]", box).innerHTML = cats.map((c) => `<div class="gh">${esc(catName(c))}</div>` + list.filter((x) => x.category === c).map((x) => `<label class="srow"><input type="checkbox" data-slot="${x.id}" ${placed.has(x.id) ? "checked" : ""}>
+        <span class="grow">${esc(x.name)} <span class="muted small">${x.start_time ? `${x.start_time}–${x.end_time}` : ""} · capacité ${x.capacity_sec}s</span></span>
+        <input type="number" min="1" max="50" data-pass="${x.id}" value="${placed.get(x.id) || 1}" title="Passages par jour"> /jour</label>`).join("")).join("")
+      || `<div class="empty">Aucun écran « ${esc(supName(media))} » actif — l'administrateur les configure dans « Créneaux & écrans ».</div>`;
+    $$("[data-slot]", box).forEach((c) => c.onchange = () => { if (c.checked) placed.set(Number(c.dataset.slot), 1); else placed.delete(Number(c.dataset.slot)); });
+  };
+  $$("[data-days]", box).forEach((b) => b.onclick = () => $$("[data-day]", box).forEach((c, i) => c.checked = b.dataset.days[i] === "1"));
+  drawSlots();
+  return {
+    redraw: drawSlots,
+    read: () => {
+      const d = {
+        start_date: $("[name=d_start]", box).value || null, end_date: $("[name=d_end]", box).value || null,
+        active_days: $$("[data-day]", box).map((c) => (c.checked ? "1" : "0")).join(""), diffusion_notes: $("[name=d_notes]", box).value.trim(),
+        placements: $$("[data-slot]", box).filter((c) => c.checked).map((c) => ({ slot_id: Number(c.dataset.slot), passages_per_day: Number($(`[data-pass="${c.dataset.slot}"]`, box).value) || 1 })),
+      };
+      if (!!d.start_date !== !!d.end_date) throw new Error("Indiquez la date de début ET la date de fin de diffusion (ou laissez les deux vides)");
+      if (d.start_date && d.end_date < d.start_date) throw new Error("Période invalide : la date de fin précède la date de début");
+      if (d.start_date && !d.active_days.includes("1")) throw new Error("Sélectionnez au moins un jour de diffusion");
+      if (!d.start_date) d.placements = [];
+      return d;
+    },
+    changed: (d) => JSON.stringify([d.start_date, d.end_date, d.active_days, d.diffusion_notes || "", d.placements.map((x) => [x.slot_id, x.passages_per_day]).sort()])
+      !== JSON.stringify([p.start_date || null, p.end_date || null, p.active_days || "1111111", p.diffusion_notes || "", (p.placements || []).map((x) => [x.slot_id, x.passages_per_day]).sort()]),
+  };
+}
+
+async function saveDiffusion(prodId, d) {
+  const saved = await api("PUT", `/api/productions/${prodId}/diffusion`, d);
+  const errs = saved.issues.filter((i) => i.level === "error");
+  if (errs.length) toast(`Enregistré avec alerte : ${errs[0].msg}`, "error");
+  return saved;
+}
+
+async function diffusionForm(p) {
+  const slots = await ref("slots", true);
+  let block;
+  modal({
+    title: `Diffusion — ${p.title}`, wide: true,
+    body: `<p class="muted small" style="margin-top:0">${mediaBadge(p.media)} ${esc(p.client_name)} · ${p.duration_sec}s · étape : <b>${esc(STAGE_LABEL[p.stage])}</b>${p.stage !== "PRET" ? " — la production devra être « Prêt antenne » avant le premier jour de diffusion" : ""}</p>
+      <div id="diff-box"></div><div class="form-error" style="margin-top:12px"></div>`,
+    onMount: (el) => { block = diffusionBlock($("#diff-box", el), p, slots, () => p.media); },
+    buttons: [{ label: "Annuler" }, { label: "Enregistrer", cls: "primary", action: async () => {
+      const d = block.read();
+      if (d.start_date && !d.placements.length && !(await confirmBox("Aucun écran n'est sélectionné : la production n'apparaîtra pas dans le planning. Continuer ?", "Continuer", "primary"))) return false;
+      await saveDiffusion(p.id, d);
+      toast("Diffusion enregistrée", "ok");
+    } }],
+  });
+}
+
+/** Planning : choisir la production à programmer (ou en créer une). */
+async function pickForDiffusion() {
+  const list = (await GET("/api/productions")).filter((p) => ["NON_PROGRAMMEE", "TERMINEE"].includes(p.diffusion_status));
+  const m = modal({
+    title: "Programmer une production", wide: true,
+    body: `<input type="search" id="pk-q" placeholder="Filtrer…" style="width:100%;margin-bottom:10px">
+      <div class="table-wrap" id="pk-list"></div>`,
+    buttons: [...(can.productions() ? [{ label: "+ Nouvelle production", left: true, action: () => { productionForm(); } }] : []), { label: "Fermer" }],
+    onMount: (el, close) => {
+      const draw = (q = "") => {
+        const items = list.filter((p) => !q || [p.title, p.client_name, p.reference].join(" ").toLowerCase().includes(q.toLowerCase()));
+        $("#pk-list", el).innerHTML = items.length ? `<table><tbody>${items.map((p) => `<tr class="click" data-pick="${p.id}"><td>${mediaBadge(p.media)}</td>
+          <td><div class="title">${esc(p.title)}</div><div class="sub">${esc(p.client_name)} · ${p.duration_sec}s</div></td>
+          <td><span class="badge ${p.stage === "PRET" ? "ok" : "none"}">${esc(STAGE_SHORT[p.stage])}</span></td><td>${diffBadge(p.diffusion_status)}</td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">Aucune production à programmer${q ? " pour ce filtre" : ""}.</div>`;
+        $$("[data-pick]", el).forEach((r) => r.onclick = () => { close(); diffusionForm(list.find((p) => p.id === Number(r.dataset.pick))); });
+      };
+      draw();
+      $("#pk-q", el).oninput = (e) => draw(e.target.value);
+    },
+  });
+  return m;
+}
+
+async function productionForm(p = null, preset = null) {
+  const [clients, campaigns, slots] = await Promise.all([ref("clients", true), ref("campaigns", true), ref("slots", true)]);
   if (!clients.length) { toast("Créez d'abord un client.", "error"); return; }
-  const v = p || { media: "TV", stage: "BRIEF", client_id: clients[0].id };
+  const editing = !!p;
+  const v = p || { media: activeSupports()[0]?.code || "TV", stage: "BRIEF", duration_sec: 30, client_id: clients[0].id, ...(preset || {}) };
+  const dup = !!preset?.id;
+  if (preset) {
+    delete v.id; v.start_date = null; v.end_date = null; v.placements = preset.placements || [];
+    v.voiceovers = (preset.voiceovers || []).map((x) => ({ ...x, recorded: false }));
+  }
+  const sups = R("supports").filter((x) => x.active || x.code === v.media);
+  const fmts = R("formats").filter((x) => x.active || x.name === v.format);
+  if (v.format && !fmts.some((x) => x.name === v.format)) fmts.push({ name: v.format, duration_sec: null });
+  const withDiff = can.diffusion();
   const fields = [
     { name: "client_id", label: "Client *", type: "select", options: clients.map((c) => [c.id, c.name]), required: true, num: true },
     { name: "campaign_id", label: "Campagne", type: "select", options: [["", "— Aucune —"]], num: true },
     { name: "title", label: "Titre de la production *", required: true, full: true },
-    { name: "media", label: "Support *", type: "select", options: [["TV", "Télévision"], ["RADIO", "Radio"]] },
-    { name: "format", label: "Format", placeholder: "ex. 30s, 45s, jingle…", list: "formats" },
+    { name: "media", label: "Support *", type: "select", options: sups.map((x) => [x.code, x.name]) },
+    { name: "format", label: "Format", type: "select", options: [["", "—"], ...fmts.map((x) => [x.name, x.name])] },
+    { name: "duration_sec", label: "Durée (secondes) *", type: "number", min: 1, max: 3600, required: true },
+    { name: "reference", label: "Référence antenne", placeholder: "ex. BH-TV-01" },
     { name: "responsible", label: "Responsable (réalisateur, monteur, studio)" },
-    { name: "deadline", label: "Date limite", type: "date" },
+    { name: "deadline", label: "Date limite de production", type: "date" },
     { name: "stage", label: "Étape", type: "select", options: STAGES.map((s) => [s, STAGE_LABEL[s]]) },
     { name: "brief", label: "Brief", type: "textarea", full: true },
     { name: "deliverables", label: "Livrables attendus", type: "textarea", full: true },
     { name: "notes", label: "Notes", type: "textarea", full: true },
     { type: "html", full: true, html: `<label>Voix off (cochez les langues prévues, puis celles déjà enregistrées)</label>
-      <div class="vo-grid">${LANGS.map(([code, label]) => {
+      <div class="vo-grid">${langs().map(([code, label]) => {
         const cur = (v.voiceovers || []).find((x) => x.lang === code) || {};
-        return `<div class="vo-cell"><b>${label}</b>
+        return `<div class="vo-cell"><b>${esc(label)}</b>
           <label class="inline"><input type="checkbox" data-f-req="${code}" ${cur.required ? "checked" : ""}> Prévue</label>
           <label class="inline"><input type="checkbox" data-f-rec="${code}" ${cur.recorded ? "checked" : ""}> Enregistrée</label></div>`;
       }).join("")}</div>` },
+    ...(withDiff ? [{ type: "html", full: true, html: `<details class="diff-section" ${v.start_date || !editing ? "open" : ""}><summary>Programmation à l'antenne <span class="muted small">(facultatif — période, jours et écrans)</span></summary><div id="pf-diff"></div></details>` }] : []),
   ];
+  let block;
   formModal({
-    title: p ? `Modifier « ${p.title} »` : "Nouvelle production", wide: true, fields, values: v,
+    title: editing ? `Modifier « ${p.title} »` : dup ? "Dupliquer la production" : "Nouvelle production", wide: true, fields, values: v,
     onMount: (el) => {
-      el.querySelector(".form-grid").insertAdjacentHTML("beforeend", `<datalist id="formats"><option value="15s"><option value="20s"><option value="30s"><option value="45s"><option value="60s"><option value="Jingle"><option value="Billboard"></datalist>`);
       const sync = () => {
         const cid = Number($("[name=client_id]", el).value);
         $("[name=campaign_id]", el).innerHTML = `<option value="">— Aucune —</option>` + campaigns.filter((c) => c.client_id === cid).map((c) => `<option value="${c.id}" ${c.id === v.campaign_id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
       };
       $("[name=client_id]", el).onchange = sync; sync();
+      $("[name=format]", el).onchange = (e) => { const f = fmts.find((x) => x.name === e.target.value); if (f?.duration_sec) $("[name=duration_sec]", el).value = f.duration_sec; };
       $$("[data-f-rec]", el).forEach((c) => c.addEventListener("change", () => { if (c.checked) $(`[data-f-req="${c.dataset.fRec}"]`, el).checked = true; }));
       $$("[data-f-req]", el).forEach((c) => c.addEventListener("change", () => { if (!c.checked) $(`[data-f-rec="${c.dataset.fReq}"]`, el).checked = false; }));
+      if (withDiff) {
+        block = diffusionBlock($("#pf-diff", el), v, slots, () => $("[name=media]", el).value);
+        $("[name=media]", el).addEventListener("change", () => block.redraw());
+      }
     },
     onSubmit: async (d, el) => {
-      d.voiceovers = LANGS.map(([lang]) => ({ lang, required: $(`[data-f-req="${lang}"]`, el).checked, recorded: $(`[data-f-rec="${lang}"]`, el).checked }));
-      await api(p ? "PUT" : "POST", p ? `/api/productions/${p.id}` : "/api/productions", d);
+      d.voiceovers = langs().map(([lang]) => ({ lang, required: $(`[data-f-req="${lang}"]`, el).checked, recorded: $(`[data-f-rec="${lang}"]`, el).checked }));
+      const diff = block ? block.read() : null;
+      const saved = await api(editing ? "PUT" : "POST", editing ? `/api/productions/${p.id}` : "/api/productions", d);
+      if (diff && block.changed(diff)) await saveDiffusion(saved.id, diff);
     },
   });
 }
@@ -883,18 +924,18 @@ async function viewClients(view, param) {
   const list = await GET(`/api/clients?archived=${f.archived}`);
   view.innerHTML = `
     <div class="page-head"><h1>Clients</h1><div class="spacer"></div>
-      ${can.commercial() ? `<button class="btn primary" id="new-client">+ Nouveau client</button>` : ""}</div>
+      ${can.clients() ? `<button class="btn primary" id="new-client">+ Nouveau client</button>` : ""}</div>
     <div class="toolbar"><input type="search" id="c-q" placeholder="Filtrer : nom, contact, secteur…" value="${esc(f.q)}" style="min-width:300px">
       <label class="inline"><input type="checkbox" id="c-arch" ${f.archived ? "checked" : ""}> Archivés</label></div>
     <div class="panel table-wrap" id="c-table"></div>`;
   const draw = () => {
     const q = f.q.toLowerCase();
     const items = list.filter((c) => !q || [c.name, c.contact_name, c.sector, c.email, c.phone].join(" ").toLowerCase().includes(q));
-    $("#c-table").innerHTML = items.length ? `<table><thead><tr><th>Client</th><th>Contact</th><th>Secteur</th><th>Campagnes</th><th>Spots à l'antenne</th><th>Productions ouvertes</th></tr></thead><tbody>
+    $("#c-table").innerHTML = items.length ? `<table><thead><tr><th>Client</th><th>Contact</th><th>Secteur</th><th>Campagnes</th><th>À l'antenne</th><th>Productions ouvertes</th></tr></thead><tbody>
       ${items.map((c) => `<tr class="click" data-client="${c.id}"><td><div class="title">${esc(c.name)}</div></td>
         <td><div>${esc(c.contact_name || "—")}</div><div class="sub">${esc([c.phone, c.email].filter(Boolean).join(" · "))}</div></td>
         <td>${esc(c.sector || "—")}</td><td class="num">${c.campaigns_count}</td>
-        <td>${c.active_spots ? `<span class="badge EN_COURS live">${c.active_spots}</span>` : `<span class="muted">0</span>`}</td>
+        <td>${c.on_air ? `<span class="badge EN_COURS live">${c.on_air}</span>` : `<span class="muted">0</span>`}</td>
         <td class="num">${c.open_productions}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun client</div>`;
     $$("[data-client]", view).forEach((r) => r.onclick = () => go(`#/clients/${r.dataset.client}`));
   };
@@ -917,11 +958,12 @@ function clientForm(c = null) {
 
 async function viewClientDetail(view, id) {
   const [c, cm] = await Promise.all([GET(`/api/clients/${id}`), GET(`/api/mails?client_id=${id}&archived=all`)]);
-  const tab = S.filters.clientTab || "spots";
+  const tab = ["campaigns", "productions", "visits", "mails"].includes(S.filters.clientTab) ? S.filters.clientTab : "productions";
   view.innerHTML = `
     <div class="page-head"><a href="#/clients">← Clients</a><h1>${esc(c.name)}</h1>${c.archived ? `<span class="badge">Archivé</span>` : ""}<div class="spacer"></div>
       ${can.admin() ? `<button class="btn" id="c-archive">${c.archived ? "Désarchiver" : "Archiver"}</button><button class="btn danger" id="c-del">Supprimer</button>` : ""}
-      ${can.commercial() ? `<button class="btn" id="c-edit">Modifier</button><button class="btn" id="c-camp">+ Campagne</button><button class="btn primary" id="c-spot">+ Spot</button>` : ""}</div>
+      ${can.clients() ? `<button class="btn" id="c-edit">Modifier</button><button class="btn" id="c-camp">+ Campagne</button>` : ""}
+      ${can.productions() ? `<button class="btn primary" id="c-prod">+ Production</button>` : ""}</div>
     <div class="detail-grid">
       <div class="panel"><div class="panel-body"><dl class="props">
         <dt>Contact</dt><dd>${esc(c.contact_name || "—")}</dd><dt>Téléphone</dt><dd>${esc(c.phone || "—")}</dd>
@@ -930,13 +972,12 @@ async function viewClientDetail(view, id) {
         <dt>Notes</dt><dd style="white-space:pre-wrap">${esc(c.notes || "—")}</dd><dt>Client depuis</dt><dd>${fmtDate(c.created_at)}</dd>
       </dl></div></div>
       <div class="panel">
-        <div class="tabs">${[["spots", `Spots (${c.spots.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["productions", `Productions (${c.productions.length})`], ["visits", `Prospection (${c.visits.length})`], ["mails", `Courrier (${cm.total})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
+        <div class="tabs">${[["productions", `Productions & diffusion (${c.productions.length})`], ["campaigns", `Campagnes (${c.campaigns.length})`], ["visits", `Prospection (${c.visits.length})`], ["mails", `Courrier (${cm.total})`]].map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="table-wrap">${{
-          spots: c.spots.length ? `<table><thead><tr><th>Support</th><th>Spot</th><th>Période</th><th>Statut</th><th>Échéance</th></tr></thead><tbody>${c.spots.map((s) => `<tr class="click" data-spot="${s.id}"><td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.campaign_name)} · ${s.duration_sec}s</div></td><td class="num small">${fmtDate(s.start_date)} → <b>${fmtDate(s.end_date)}</b></td><td>${statusBadge(s.effective_status)}</td><td>${expiryBadge(s.expiry)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun spot</div>`,
-          campaigns: c.campaigns.length ? `<table><thead><tr><th>Campagne</th><th>Période</th><th>Budget</th><th></th></tr></thead><tbody>${c.campaigns.map((k) => `<tr><td><div class="title">${esc(k.name)}</div><div class="sub">${esc(k.description)}</div></td><td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.budget != null ? Number(k.budget).toLocaleString("fr-FR") : "—"}</td><td class="actions">${can.commercial() ? `<button class="btn small" data-edit-camp="${k.id}">Modifier</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune campagne</div>`,
+          campaigns: c.campaigns.length ? `<table><thead><tr><th>Campagne</th><th>Période</th><th>Budget</th><th></th></tr></thead><tbody>${c.campaigns.map((k) => `<tr><td><div class="title">${esc(k.name)}</div><div class="sub">${esc(k.description)}</div></td><td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.budget != null ? Number(k.budget).toLocaleString("fr-FR") : "—"}</td><td class="actions">${can.clients() ? `<button class="btn small" data-edit-camp="${k.id}">Modifier</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune campagne</div>`,
           mails: cm.items.length ? `<div class="mail-list compact">${cm.items.map(mailRow).join("")}</div>` : `<div class="empty">Aucun courrier pour ce client</div>`,
           visits: c.visits.length ? `<table><thead><tr><th>Date</th><th>Commercial</th><th>Objet</th><th>Résultat</th></tr></thead><tbody>${c.visits.map((v) => `<tr class="click" data-visit="${v.id}"><td class="num">${fmtDate(v.visit_date)} ${esc(v.visit_time)}</td><td>${salesPill(v.commercial, v.commercial_color)}</td><td><div>${esc(v.objective || "—")}</div>${v.summary ? `<div class="sub">${esc(v.summary)}</div>` : ""}</td><td>${resultBadge(v)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucun rendez-vous de prospection</div>`,
-          productions: c.productions.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Étape</th><th>Échéance</th></tr></thead><tbody>${c.productions.map((p) => `<tr class="click" data-prod="${p.id}"><td>${mediaBadge(p.media)}</td><td class="title">${esc(p.title)}</td><td>${esc(STAGE_LABEL[p.stage])}</td><td class="num">${fmtDate(p.deadline)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`,
+          productions: c.productions.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Étape</th><th>Période de diffusion</th><th>Diffusion</th></tr></thead><tbody>${c.productions.map((p) => `<tr class="click ${p.archived ? "row-expired" : ""}" data-prod="${p.id}"><td>${mediaBadge(p.media)}</td><td><div class="title">${esc(p.title)}</div><div class="sub">${esc(p.campaign_name || "")}${p.reference ? " · " + esc(p.reference) : ""} · ${p.duration_sec}s</div></td><td>${esc(STAGE_LABEL[p.stage])}</td><td class="num small">${p.start_date ? `${fmtDate(p.start_date)} → <b>${fmtDate(p.end_date)}</b>` : "—"}</td><td>${diffBadge(p.diffusion_status)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`,
         }[tab]}</div>
       </div>
     </div>`;
@@ -946,10 +987,9 @@ async function viewClientDetail(view, id) {
   bindMailRows(view);
   $("#c-edit") && ($("#c-edit").onclick = () => clientForm(c));
   $("#c-camp") && ($("#c-camp").onclick = () => campaignForm(null, c.id));
-  $("#c-spot") && ($("#c-spot").onclick = () => {
+  $("#c-prod") && ($("#c-prod").onclick = () => {
     const camp = c.campaigns.find((k) => !k.archived);
-    if (!camp) return toast("Créez d'abord une campagne pour ce client.", "error");
-    spotForm(null, { campaign_id: camp.id });
+    productionForm(null, { client_id: c.id, campaign_id: camp?.id || null, title: "" });
   });
   $$("[data-edit-camp]", view).forEach((b) => b.onclick = () => campaignForm(c.campaigns.find((k) => k.id === Number(b.dataset.editCamp))));
   $("#c-archive") && ($("#c-archive").onclick = async () => { await api("POST", `/api/clients/${id}/archive?archived=${!c.archived}`); toast("Fait", "ok"); });
@@ -965,23 +1005,23 @@ async function viewCampaigns(view) {
   const list = await GET(`/api/campaigns?archived=${f.archived}`);
   view.innerHTML = `
     <div class="page-head"><h1>Campagnes</h1><div class="spacer"></div>
-      ${can.commercial() ? `<button class="btn primary" id="new-camp">+ Nouvelle campagne</button>` : ""}</div>
+      ${can.clients() ? `<button class="btn primary" id="new-camp">+ Nouvelle campagne</button>` : ""}</div>
     <div class="toolbar"><input type="search" id="k-q" placeholder="Filtrer : campagne, client…" value="${esc(f.q)}" style="min-width:300px">
       <label class="inline"><input type="checkbox" id="k-arch" ${f.archived ? "checked" : ""}> Archivées</label></div>
     <div class="panel table-wrap" id="k-table"></div>`;
   const draw = () => {
     const q = f.q.toLowerCase();
     const items = list.filter((k) => !q || [k.name, k.client_name, k.description].join(" ").toLowerCase().includes(q));
-    $("#k-table").innerHTML = items.length ? `<table><thead><tr><th>Campagne</th><th>Client</th><th>Période</th><th>Spots</th><th>Budget</th><th></th></tr></thead><tbody>
+    $("#k-table").innerHTML = items.length ? `<table><thead><tr><th>Campagne</th><th>Client</th><th>Période</th><th>Productions</th><th>Budget</th><th></th></tr></thead><tbody>
       ${items.map((k) => `<tr><td><div class="title">${esc(k.name)}</div><div class="sub">${esc(k.description)}</div></td>
         <td><a href="#/clients/${k.client_id}">${esc(k.client_name)}</a></td>
-        <td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.spots_count}</td>
+        <td class="num small">${fmtDate(k.start_date)} → ${fmtDate(k.end_date)}</td><td class="num">${k.productions_count}</td>
         <td class="num">${k.budget != null ? Number(k.budget).toLocaleString("fr-FR") : "—"}</td>
-        <td class="actions">${can.commercial() ? `<button class="btn small" data-spot-for="${k.id}">+ Spot</button><button class="btn small" data-edit="${k.id}">Modifier</button>` : ""}
+        <td class="actions">${can.productions() ? `<button class="btn small" data-prod-for="${k.id}" data-client="${k.client_id}">+ Production</button>` : ""}${can.clients() ? `<button class="btn small" data-edit="${k.id}">Modifier</button>` : ""}
           ${can.admin() ? `<button class="btn small" data-arch="${k.id}">${k.archived ? "Désarchiver" : "Archiver"}</button><button class="btn small danger" data-del="${k.id}">✕</button>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">Aucune campagne</div>`;
     $$("[data-edit]", view).forEach((b) => b.onclick = () => campaignForm(list.find((k) => k.id === Number(b.dataset.edit))));
-    $$("[data-spot-for]", view).forEach((b) => b.onclick = () => spotForm(null, { campaign_id: Number(b.dataset.spotFor) }));
+    $$("[data-prod-for]", view).forEach((b) => b.onclick = () => productionForm(null, { client_id: Number(b.dataset.client), campaign_id: Number(b.dataset.prodFor), title: "" }));
     $$("[data-arch]", view).forEach((b) => b.onclick = async () => { await api("POST", `/api/campaigns/${b.dataset.arch}/archive?archived=${!f.archived}`).catch((e) => toast(e.message, "error")); });
     $$("[data-del]", view).forEach((b) => b.onclick = async () => {
       if (!(await confirmBox("Supprimer définitivement cette campagne ?", "Supprimer"))) return;
@@ -1031,7 +1071,7 @@ function resultBadge(v) {
   const past = v.visit_date < iso(new Date());
   return past ? `<span class="badge due">Compte rendu à saisir</span>` : `<span class="badge">Prévu</span>`;
 }
-function canEditVisit(v) { return can.admin() || (can.commercial() && v.user_id === S.user.id); }
+function canEditVisit(v) { return can.admin() || (can.prospection() && v.user_id === S.user.id); }
 function visitCard(v, compact = false) {
   const st = v.status === "ANNULEE" ? "cancel" : v.result ? `r-${v.result}` : v.report_due ? "due" : "planned";
   return `<div class="visit ${st}" style="--c:${esc(v.commercial_color)}" data-visit="${v.id}" title="${esc(v.commercial)} — ${esc(v.target)}${v.result ? " — " + RESULT_LABEL[v.result] : ""}">
@@ -1067,7 +1107,7 @@ async function viewProspection(view) {
   const uname = (u) => `${u.full_name || u.username}${u.active === 0 ? " (inactif)" : ""}`;
   const days = []; for (let d = new Date(start); d <= end; d = addDays(d, 1)) days.push(iso(d));
   const byDay = (d, list = data.visits) => list.filter((v) => v.visit_date === d);
-  const shown = P.user ? sales.filter((u) => String(u.id) === String(P.user)) : sales.filter((u) => (u.role === "commercial" && u.active !== 0) || data.visits.some((v) => v.user_id === u.id));
+  const shown = P.user ? sales.filter((u) => String(u.id) === String(P.user)) : sales.filter((u) => (u.role !== "admin" && u.active !== 0) || data.visits.some((v) => v.user_id === u.id));
   const filterLabel = [P.user ? sales.find((u) => String(u.id) === String(P.user))?.full_name : "", P.result ? (RESULT_LABEL[P.result] || "Sans compte rendu") : ""].filter(Boolean).join(" · ");
 
   let grid = "";
@@ -1077,12 +1117,12 @@ async function viewProspection(view) {
       return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""}">${weekday(d)}<br>${fmtDate(d).slice(0, 5)}</th>`; }).join("")}</tr></thead>
       <tbody>${shown.map((u) => `<tr><td class="slot-col sales-row" style="--c:${esc(u.color)}"><div class="slot-name">${esc(uname(u))}</div>
         <div class="slot-meta">${data.visits.filter((v) => v.user_id === u.id).length} rendez-vous</div></td>
-        ${days.map((d) => `<td class="cell ${d === today ? "is-today" : ""}" ${can.commercial() && (can.admin() || u.id === S.user.id) ? `data-add="${d}" data-uid="${u.id}"` : ""}>${byDay(d).filter((v) => v.user_id === u.id).map((v) => visitCard(v, true)).join("")}</td>`).join("")}</tr>`).join("")
-        || `<tr><td colspan="8" class="empty">Aucun commercial actif — créez des comptes « Commercial / Régie » dans Utilisateurs & droits.</td></tr>`}</tbody></table></div>`;
+        ${days.map((d) => `<td class="cell ${d === today ? "is-today" : ""}" ${can.prospection() && (can.admin() || u.id === S.user.id) ? `data-add="${d}" data-uid="${u.id}"` : ""}>${byDay(d).filter((v) => v.user_id === u.id).map((v) => visitCard(v, true)).join("")}</td>`).join("")}</tr>`).join("")
+        || `<tr><td colspan="8" class="empty">Aucun commercial — cochez le droit « Planning de prospection » dans Utilisateurs & droits.</td></tr>`}</tbody></table></div>`;
   } else if (P.view === "month") {
     const weeks = []; for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
     grid = `<table class="month-cal"><thead><tr>${["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"].map((d) => `<th>${d}</th>`).join("")}</tr></thead>
-      <tbody>${weeks.map((w) => `<tr>${w.map((d) => `<td class="${parseISO(d).getMonth() !== ref0.getMonth() ? "other" : ""} ${d === today ? "is-today" : ""}" ${can.commercial() ? `data-add="${d}"` : ""}>
+      <tbody>${weeks.map((w) => `<tr>${w.map((d) => `<td class="${parseISO(d).getMonth() !== ref0.getMonth() ? "other" : ""} ${d === today ? "is-today" : ""}" ${can.prospection() ? `data-add="${d}"` : ""}>
         <div class="dnum">${parseISO(d).getDate()}</div>${byDay(d).map((v) => visitCard(v, false)).join("")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
   } else {
     grid = data.visits.length ? `<table class="prosp-list"><thead><tr><th>Date</th><th>Commercial</th><th>Client / prospect</th><th>Objet</th><th>Résultat</th><th>Compte rendu</th></tr></thead><tbody>
@@ -1104,7 +1144,7 @@ async function viewProspection(view) {
   view.innerHTML = `
     <div class="page-head"><h1>Planning de prospection</h1><div class="spacer"></div>
       <button class="btn no-print" id="v-print">🖨 Imprimer</button>
-      ${can.commercial() ? `<button class="btn primary" id="new-visit">+ Nouveau rendez-vous</button>` : ""}</div>
+      ${can.prospection() ? `<button class="btn primary" id="new-visit">+ Nouveau rendez-vous</button>` : ""}</div>
     ${printHead("Planning de prospection commerciale", title + (filterLabel ? " · " + filterLabel : ""))}
     <div class="toolbar">
       <div class="seg" id="v-view">${[["week", "Semaine"], ["month", "Mois"], ["list", "Liste détaillée"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -1121,7 +1161,7 @@ async function viewProspection(view) {
     <div class="legend-bar">
       <div class="lg-group"><span class="lg-title">Commerciaux</span>${shown.map((u) => salesPill(uname(u), u.color)).join("")}</div>
       <div class="lg-group"><span class="lg-title">Résultats</span><span class="res res-BON">Bon résultat</span><span class="res res-PROMESSE">Promesse sans engagement</span><span class="res res-MAUVAIS">Mauvais résultat</span><span class="badge due">Compte rendu à saisir</span><span class="badge">Prévu</span></div>
-      ${can.commercial() ? `<div class="lg-hint no-print">Astuce : double-cliquez sur une case du planning pour y ajouter un rendez-vous.</div>` : ""}
+      ${can.prospection() ? `<div class="lg-hint no-print">Astuce : double-cliquez sur une case du planning pour y ajouter un rendez-vous.</div>` : ""}
     </div>
     <div class="panel">${grid}</div>
     <div class="panel stats-panel"><div class="panel-head"><h2>Bilan de la période par commercial</h2></div>
@@ -1243,24 +1283,58 @@ function reportForm(v) {
 // ====================================================================== Administration
 async function viewUsers(view) {
   const users = await GET("/api/users");
-  view.innerHTML = `<div class="page-head"><h1>Utilisateurs & droits</h1><div class="spacer"></div><button class="btn primary" id="new-user">+ Nouvel utilisateur</button></div>
-    <div class="panel table-wrap"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Rôle</th><th>État</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
-    ${users.map((u) => `<tr><td class="num">${esc(u.username)}</td><td>${salesPill(u.full_name || u.username, u.color)}</td><td><span class="badge">${esc(S.meta.roles[u.role])}</span></td>
+  const P = S.meta.permissions;
+  const short = { clients: "Clients", productions: "Productions", diffusion: "Diffusion", prospection: "Prospection", courrier: "Courrier", evenements: "Événements" };
+  view.innerHTML = `<div class="page-head"><h1>Utilisateurs & droits</h1><div class="spacer"></div>
+      <a class="btn" href="#/listes">Intitulés de poste…</a><button class="btn primary" id="new-user">+ Nouvel utilisateur</button></div>
+    <div class="panel table-wrap"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Fonction</th><th>Profil</th><th>Droits dans l'application</th><th>État</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
+    ${users.map((u) => `<tr><td class="num">${esc(u.username)}</td><td>${salesPill(u.full_name || u.username, u.color)}</td>
+      <td>${esc(u.job_title || "—")}</td><td><span class="badge">${esc(S.meta.roles[u.role])}</span></td>
+      <td>${u.role === "admin" ? `<span class="badge ok">Tous les droits</span>` : u.perms.length ? u.perms.map((p) => `<span class="badge perm" title="${esc(P[p])}">${esc(short[p] || p)}</span>`).join(" ") : `<span class="muted small">Consultation seule</span>`}</td>
       <td>${u.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`} ${u.must_change_password ? `<span class="badge warning">Mot de passe à changer</span>` : ""}</td>
       <td class="small">${fmtDateTime(u.last_login)}</td><td class="actions"><button class="btn small" data-edit="${u.id}">Modifier</button></td></tr>`).join("")}</tbody></table></div>
     <div class="panel"><div class="panel-body small muted">
-      <b>Administrateur</b> : accès total. <b>Commercial / Régie</b> : clients, campagnes, spots, planning. <b>Production</b> : fiches de production et avancement.
-      <b>Lecture seule / Direction</b> : consultation. Les droits sont contrôlés par le serveur à chaque action.</div></div>`;
+      La <b>fonction</b> (intitulé de poste) est choisie dans une liste que vous gérez dans « Listes de référence ».
+      Le <b>profil</b> propose des droits par défaut ; vous cochez ensuite précisément ce que chaque personne peut faire.
+      <b>Administrateur</b> : tous les droits + administration. <b>Lecture seule / Direction</b> : consultation uniquement.
+      Les droits sont contrôlés par le serveur à chaque action.</div></div>`;
   const form = (u = null) => {
+    const jobs = R("job_titles").filter((j) => j.active || j.id === u?.job_title_id);
     const fields = [
       { name: "username", label: "Identifiant *", required: true }, { name: "full_name", label: "Nom complet" },
-      { name: "role", label: "Rôle *", type: "select", options: Object.entries(S.meta.roles) },
+      { name: "job_title_id", label: "Fonction (intitulé de poste)", type: "select", options: [["", "—"], ...jobs.map((j) => [j.id, j.name])], num: true },
+      { name: "role", label: "Profil *", type: "select", options: Object.entries(S.meta.roles) },
+      { type: "html", full: true, html: `<label>Droits dans l'application</label><div class="perm-grid">${Object.entries(P).map(([k, l]) =>
+        `<label class="inline perm-row"><input type="checkbox" data-perm="${k}"> <span><b>${esc(l.split(":")[0])}</b><span class="muted small">${esc(l.includes(":") ? " — " + l.split(":").slice(1).join(":").trim() : "")}</span></span></label>`).join("")}</div>
+        <div class="small muted" id="perm-hint"></div>` },
       { name: "password", label: u ? "Nouveau mot de passe (laisser vide pour ne pas changer)" : "Mot de passe initial * (6 car. min.)", type: "password", nullable: true },
       { name: "color", label: "Couleur (planning de prospection)", type: "color" },
       { name: "active", label: "Compte actif", type: "checkbox", full: true },
     ];
-    formModal({ title: u ? `Modifier ${u.username}` : "Nouvel utilisateur", fields, values: u ? { ...u, active: !!u.active } : { role: "commercial", active: true },
-      onSubmit: async (d) => { if (!d.password) d.password = null; if (!u && d.color === "#000000") d.color = null; await api(u ? "PUT" : "POST", u ? `/api/users/${u.id}` : "/api/users", d); } });
+    formModal({ title: u ? `Modifier ${u.username}` : "Nouvel utilisateur", wide: true, fields,
+      values: u ? { ...u, active: !!u.active } : { role: "commercial", active: true },
+      onMount: (el) => {
+        const role = $("[name=role]", el);
+        const apply = (reset) => {
+          const r = role.value, locked = r === "admin" || r === "lecture";
+          $$("[data-perm]", el).forEach((c) => {
+            if (reset || locked) c.checked = r === "admin" || (r !== "lecture" && S.meta.role_permissions[r].includes(c.dataset.perm));
+            c.disabled = locked;
+          });
+          $("#perm-hint", el).textContent = r === "admin" ? "Un administrateur a toujours tous les droits." : r === "lecture" ? "Un compte en lecture seule ne peut rien modifier." : "Cochez / décochez librement : ces droits remplacent ceux du profil.";
+        };
+        if (u) $$("[data-perm]", el).forEach((c) => { c.checked = u.perms.includes(c.dataset.perm); });
+        apply(!u);
+        role.onchange = () => apply(true);
+      },
+      onSubmit: async (d, el) => {
+        if (!d.password) d.password = null;
+        if (!u && d.color === "#000000") d.color = null;
+        d.permissions = $$("[data-perm]", el).filter((c) => c.checked).map((c) => c.dataset.perm);
+        if (d.role === "lecture") d.permissions = [];
+        await api(u ? "PUT" : "POST", u ? `/api/users/${u.id}` : "/api/users", d);
+        if (u && u.id === S.user.id) S.user = await GET("/api/auth/me");
+      } });
   };
   $("#new-user").onclick = () => form();
   $$("[data-edit]", view).forEach((b) => b.onclick = () => form(users.find((u) => u.id === Number(b.dataset.edit))));
@@ -1268,24 +1342,36 @@ async function viewUsers(view) {
 
 async function viewSlots(view) {
   const slots = await ref("slots", true);
-  view.innerHTML = `<div class="page-head"><h1>Créneaux & écrans publicitaires</h1><div class="spacer"></div><button class="btn primary" id="new-slot">+ Nouveau créneau</button></div>
+  view.innerHTML = `<div class="page-head"><h1>Créneaux & écrans publicitaires</h1><div class="spacer"></div>
+      <a class="btn" href="#/listes">Supports & catégories…</a><button class="btn primary" id="new-slot">+ Nouveau créneau</button></div>
     <div class="panel table-wrap"><table><thead><tr><th>Support</th><th>Position</th><th>Nom</th><th>Horaire</th><th>Capacité</th><th>Ordre</th><th>État</th><th></th></tr></thead><tbody>
-    ${slots.map((s) => `<tr><td>${mediaBadge(s.media)}</td><td>${esc(CAT_LABEL[s.category])}</td><td class="title">${esc(s.name)}</td>
+    ${slots.map((s) => `<tr><td>${mediaBadge(s.media)}</td><td>${esc(catName(s.category))}</td><td class="title">${esc(s.name)}</td>
       <td class="num">${s.start_time ? `${s.start_time} – ${s.end_time}` : "—"}</td><td class="num">${s.capacity_sec} s</td><td class="num">${s.sort_order}</td>
       <td>${s.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Inactif</span>`}</td>
       <td class="actions"><button class="btn small" data-edit="${s.id}">Modifier</button><button class="btn small danger" data-del="${s.id}">✕</button></td></tr>`).join("")}</tbody></table></div>
-    <div class="panel"><div class="panel-body small muted">La <b>capacité</b> est la durée publicitaire maximale de l'écran par jour (en secondes). Le planning signale tout dépassement.</div></div>`;
+    <div class="panel"><div class="panel-body small muted">La <b>capacité</b> est la durée publicitaire maximale de l'écran par jour (en secondes). Le planning signale tout dépassement.
+      Les supports (TV, Radio, Web, affichage…) et les positions se gèrent dans « Listes de référence ».</div></div>`;
   const form = (s = null) => {
+    const sups = R("supports").filter((x) => x.active || x.code === s?.media);
+    const catsFor = (m) => R("slot_categories").filter((c) => (c.active || c.code === s?.category) && (!c.parent || c.parent === m));
     const fields = [
-      { name: "media", label: "Support *", type: "select", options: [["TV", "Télévision"], ["RADIO", "Radio"]] },
-      { name: "category", label: "Position *", type: "select", options: Object.entries(CAT_LABEL) },
+      { name: "media", label: "Support *", type: "select", options: sups.map((x) => [x.code, x.name]) },
+      { name: "category", label: "Position *", type: "select", options: [] },
       { name: "name", label: "Nom *", required: true, full: true },
       { name: "start_time", label: "Heure de début", type: "time" }, { name: "end_time", label: "Heure de fin", type: "time" },
       { name: "capacity_sec", label: "Capacité (secondes / jour)", type: "number", min: 0 }, { name: "sort_order", label: "Ordre d'affichage", type: "number" },
       { name: "active", label: "Créneau actif", type: "checkbox", full: true },
     ];
-    formModal({ title: s ? `Modifier ${s.name}` : "Nouveau créneau", fields, values: s ? { ...s, active: !!s.active } : { media: "TV", category: "AVANT_JT", capacity_sec: 180, sort_order: 100, active: true },
-      onMount: (el) => { const m = $("[name=media]", el), c = $("[name=category]", el); m.onchange = () => { c.value = m.value === "RADIO" ? "RADIO" : "AVANT_JT"; }; },
+    formModal({ title: s ? `Modifier ${s.name}` : "Nouveau créneau", fields, values: s ? { ...s, active: !!s.active } : { media: sups[0]?.code, capacity_sec: 180, sort_order: 100, active: true },
+      onMount: (el) => {
+        const m = $("[name=media]", el), c = $("[name=category]", el);
+        const sync = () => {
+          const cur = c.value || s?.category;
+          const list = catsFor(m.value);
+          c.innerHTML = list.map((x) => `<option value="${esc(x.code)}" ${x.code === cur ? "selected" : ""}>${esc(x.name)}</option>`).join("") || `<option value="">— aucune position pour ce support —</option>`;
+        };
+        m.onchange = sync; sync();
+      },
       onSubmit: async (d) => { await api(s ? "PUT" : "POST", s ? `/api/slots/${s.id}` : "/api/slots", d); } });
   };
   $("#new-slot").onclick = () => form();
@@ -1293,6 +1379,174 @@ async function viewSlots(view) {
   $$("[data-del]", view).forEach((b) => b.onclick = async () => {
     if (!(await confirmBox("Supprimer ce créneau ?", "Supprimer"))) return;
     try { await api("DELETE", `/api/slots/${b.dataset.del}`); toast("Créneau supprimé", "ok"); } catch (e) { toast(e.message, "error"); }
+  });
+}
+
+/** Listes de référence : supports, positions d'écran, formats, langues de voix off, intitulés de poste. */
+async function viewReference(view) {
+  const lists = await GET("/api/reference");
+  const kinds = S.meta.ref_kinds;
+  const tab = S.filters.refTab && kinds[S.filters.refTab] ? S.filters.refTab : "supports";
+  const items = lists[tab] || [];
+  const coded = ["supports", "slot_categories", "voice_langs"].includes(tab);
+  const help = {
+    supports: "Supports de diffusion : Télévision, Radio… Ajoutez Web, réseaux sociaux, affichage, cinéma… Le code ne change plus après la création ; le nom peut être modifié à tout moment.",
+    slot_categories: "Positions d'écran (Avant les Journaux, Après les Journaux, Dans les programmes…), rattachées à un support ou communes à tous.",
+    formats: "Formats proposés sur les fiches de production. La durée par défaut remplit automatiquement la durée de la production.",
+    voice_langs: "Langues proposées dans les cases « Voix off » des productions.",
+    job_titles: "Intitulés de poste attribués aux utilisateurs (fonction des commerciaux, de la production…).",
+  }[tab];
+  view.innerHTML = `<div class="page-head"><h1>Listes de référence</h1><div class="spacer"></div><button class="btn primary" id="ref-new">+ Ajouter</button></div>
+    <div class="panel"><div class="tabs">${Object.entries(kinds).map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? "on" : ""}">${esc(l)} (${(lists[k] || []).length})</button>`).join("")}</div>
+      <div class="panel-body small muted">${esc(help)}</div>
+      <div class="table-wrap"><table><thead><tr><th>Nom</th>${coded ? "<th>Code</th>" : ""}${tab === "slot_categories" ? "<th>Support</th>" : ""}${tab === "formats" ? "<th>Durée</th>" : ""}${tab === "supports" ? "<th>Couleur</th>" : ""}<th>Ordre</th><th>État</th><th>Utilisé</th><th></th></tr></thead><tbody>
+      ${items.map((it) => `<tr class="${it.active ? "" : "row-expired"}"><td class="title">${tab === "supports" ? mediaBadge(it.code) + " " : ""}${esc(it.name)}</td>
+        ${coded ? `<td class="num small">${esc(it.code)}</td>` : ""}
+        ${tab === "slot_categories" ? `<td>${it.parent ? mediaBadge(it.parent) : `<span class="muted small">tous</span>`}</td>` : ""}
+        ${tab === "formats" ? `<td class="num">${it.duration_sec ? it.duration_sec + " s" : "—"}</td>` : ""}
+        ${tab === "supports" ? `<td><span class="swatch" style="background:${esc(it.color || "#64748b")}"></span></td>` : ""}
+        <td class="num">${it.sort_order}</td><td>${it.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`}</td>
+        <td class="num">${it.used || "—"}</td>
+        <td class="actions"><button class="btn small" data-edit="${it.id}">Modifier</button>${it.used ? "" : `<button class="btn small danger" data-del="${it.id}">✕</button>`}</td></tr>`).join("") || `<tr><td colspan="8" class="empty">Liste vide</td></tr>`}
+      </tbody></table></div></div>`;
+  const form = (it = null) => {
+    const fields = [
+      { name: "name", label: "Nom *", required: true, full: !coded },
+      ...(coded ? [{ name: "code", label: it ? "Code (ne peut plus changer)" : "Code * (ex. WEB, AFFICHAGE)", placeholder: "LETTRES_CHIFFRES" }] : []),
+      ...(tab === "slot_categories" ? [{ name: "parent", label: "Support", type: "select", options: [["", "Tous les supports"], ...R("supports").map((x) => [x.code, x.name])] }] : []),
+      ...(tab === "formats" ? [{ name: "duration_sec", label: "Durée par défaut (secondes)", type: "number", min: 1 }] : []),
+      ...(tab === "supports" ? [{ name: "color", label: "Couleur", type: "color" }] : []),
+      { name: "sort_order", label: "Ordre d'affichage", type: "number" },
+      { name: "active", label: "Actif (proposé dans les listes)", type: "checkbox", full: true },
+    ];
+    formModal({ title: it ? `Modifier « ${it.name} »` : `Ajouter — ${kinds[tab]}`, fields,
+      values: it ? { ...it, active: !!it.active } : { active: true, color: "#0ea5e9", sort_order: (items.at(-1)?.sort_order || 0) + 10 },
+      onMount: (el) => { if (it && coded) $("[name=code]", el).disabled = true; },
+      onSubmit: async (d) => {
+        if (d.code) d.code = d.code.toUpperCase();
+        if (!d.color) delete d.color;
+        await api(it ? "PUT" : "POST", it ? `/api/reference/${tab}/${it.id}` : `/api/reference/${tab}`, d);
+        await reloadMeta();
+      } });
+  };
+  $$("[data-tab]", view).forEach((b) => b.onclick = () => { S.filters.refTab = b.dataset.tab; render(); });
+  $("#ref-new").onclick = () => form();
+  $$("[data-edit]", view).forEach((b) => b.onclick = () => form(items.find((x) => x.id === Number(b.dataset.edit))));
+  $$("[data-del]", view).forEach((b) => b.onclick = async () => {
+    const it = items.find((x) => x.id === Number(b.dataset.del));
+    if (!(await confirmBox(`Supprimer « ${it.name} » de la liste ?`, "Supprimer"))) return;
+    try { await api("DELETE", `/api/reference/${tab}/${it.id}`); await reloadMeta(); toast("Supprimé", "ok"); render(); } catch (e) { toast(e.message, "error"); }
+  });
+}
+
+// ====================================================================== Événements annuels
+function eventNotice(e) {
+  return `<div class="ev-note ${e.level}" style="--ec:${esc(e.color)}" data-go-ev="1"><span class="ev-star">★</span>
+    <span><b>${esc(e.name)}</b> <span class="small">${esc(e.message)}</span>${e.notes ? `<br><span class="small muted">${esc(e.notes)}</span>` : ""}</span>
+    ${e.level === "now" ? `<span class="badge ok">en cours</span>` : `<span class="badge ${e.days_left <= 30 ? "warning" : "none"}">J-${e.days_left}</span>`}</div>`;
+}
+
+function planEventsBanner(data) {
+  const seen = new Map();
+  for (const [d, list] of Object.entries(data.events || {})) for (const e of list) if (!seen.has(e.event_id)) seen.set(e.event_id, { ...e, date: d });
+  if (!seen.size) return "";
+  return `<div class="event-banner slim no-print">${[...seen.values()].map((e) => `<span class="ev-pill" style="--ec:${esc(e.color)}">★ ${esc(e.name)} <span class="small">${e.first ? "dès le " + fmtDate(e.date).slice(0, 5) : "en cours"}${e.days > 1 ? ` · ${e.days} j` : ""}</span></span>`).join("")}
+    <span class="muted small">sur la période affichée</span></div>`;
+}
+
+let _evShown = false;
+async function eventsReminder() {
+  await refreshEventsBadge();
+  if (_evShown) return;
+  _evShown = true;
+  const n = S.eventNotes || [];
+  const soon = n.filter((e) => e.level !== "notice").slice(0, 2);  // en cours ou dans moins d'un mois
+  soon.forEach((e) => toast(`★ ${e.name} : ${e.message}`, "ok"));
+}
+
+async function refreshEventsBadge() {
+  try { S.eventNotes = await GET("/api/events/notifications"); } catch { S.eventNotes = []; }
+  const a = $('#nav a[data-path="evenements"] .count');
+  if (a) { a.textContent = S.eventNotes.length; a.classList.toggle("hidden", !S.eventNotes.length); }
+}
+
+async function viewEvents(view) {
+  const evs = await GET("/api/events");
+  const notes = await GET("/api/events/notifications");
+  const editable = can.events();
+  const today = iso(new Date());
+  view.innerHTML = `<div class="page-head"><h1>Événements annuels</h1><span class="muted">Fêtes et temps forts qui reviennent chaque année</span><div class="spacer"></div>
+      ${editable ? `<button class="btn primary" id="ev-new">+ Nouvel événement</button>` : ""}</div>
+    ${notes.length ? `<div class="panel"><div class="panel-head"><h2>Notifications</h2><span class="muted small">événements qui approchent (selon le préavis de chacun) ou en cours</span></div>
+      <div class="panel-body ev-notes">${notes.map(eventNotice).join("")}</div></div>` : ""}
+    <div class="panel table-wrap"><table><thead><tr><th>Événement</th><th>Règle</th><th>Prochaine date</th><th>Durée</th><th>Préavis</th><th>État</th><th></th></tr></thead><tbody>
+    ${evs.map((e) => {
+      const n = e.next;
+      const left = n ? Math.round((parseISO(n.start) - parseISO(today)) / 86400000) : null;
+      return `<tr class="${e.active ? "" : "row-expired"}"><td><span class="swatch" style="background:${esc(e.color)}"></span> <b>${esc(e.name)}</b>${e.notes ? `<div class="sub">${esc(e.notes)}</div>` : ""}</td>
+        <td class="small">${e.kind === "HIJRI" ? `<span class="badge none">Hégirien</span> ` : ""}${esc(e.date_label)}</td>
+        <td>${n ? `<b>${weekday(n.start)} ${fmtDate(n.start)}</b>${n.end !== n.start ? ` → ${fmtDate(n.end)}` : ""}
+          ${n.corrected ? `<span class="badge ok" title="${esc(n.override_note || "")}">date corrigée</span>` : e.kind === "HIJRI" ? `<span class="badge warning" title="Date calculée (calendrier hégirien tabulaire) : à confirmer selon l'annonce officielle">estimée</span>` : ""}
+          <div class="sub">${left > 0 ? `dans ${left} jour(s)` : left !== null && left <= 0 ? "en cours" : ""}</div>` : "—"}</td>
+        <td class="num">${e.duration_days} j</td><td class="num">${e.notice_days ? `${e.notice_days} j${e.notice_days >= 55 ? " (2 mois)" : e.notice_days >= 28 ? " (1 mois)" : ""}` : "aucun"}</td>
+        <td>${e.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`}</td>
+        <td class="actions">${editable ? `${e.kind === "HIJRI" || e.occurrences.length ? `<button class="btn small" data-fix="${e.id}">Corriger une date</button>` : ""}<button class="btn small" data-edit="${e.id}">Modifier</button><button class="btn small danger" data-del="${e.id}">✕</button>` : ""}</td></tr>`;
+    }).join("") || `<tr><td colspan="7" class="empty">Aucun événement</td></tr>`}</tbody></table></div>
+    <div class="panel"><div class="panel-body small muted">Les fêtes du calendrier hégirien (Ramadan, Aïd el-Fitr, Aïd el-Adha…) sont <b>calculées automatiquement</b> chaque année.
+      Le début réel dépend de l'observation du croissant lunaire : quand la date officielle est annoncée, utilisez « Corriger une date » pour l'année concernée.
+      Une <b>notification</b> apparaît sur le tableau de bord et dans le planning dès que l'événement entre dans son délai de préavis (1 ou 2 mois…).</div></div>`;
+
+  const form = (e = null) => {
+    const fields = [
+      { name: "name", label: "Nom *", required: true, full: true },
+      { name: "kind", label: "Calendrier", type: "select", options: [["FIXE", "Date fixe (calendrier grégorien)"], ["HIJRI", "Calendrier hégirien (Ramadan, Aïd…)"]] },
+      { name: "month", label: "Mois *", type: "select", options: [], num: true },
+      { name: "day", label: "Jour *", type: "number", min: 1, max: 31, required: true },
+      { name: "duration_days", label: "Durée (jours)", type: "number", min: 1, max: 60 },
+      { name: "notice_days", label: "Prévenir à l'avance", type: "select", options: [[60, "2 mois avant"], [45, "6 semaines avant"], [30, "1 mois avant"], [15, "2 semaines avant"], [7, "1 semaine avant"], [0, "Pas de notification"]], num: true },
+      { name: "color", label: "Couleur", type: "color" },
+      { name: "notes", label: "Notes (ex. offres spéciales à préparer)", type: "textarea", full: true },
+      { name: "active", label: "Actif", type: "checkbox", full: true },
+    ];
+    formModal({ title: e ? `Modifier « ${e.name} »` : "Nouvel événement annuel", fields,
+      values: e ? { ...e, active: !!e.active } : { kind: "FIXE", month: 6, day: 27, duration_days: 1, notice_days: 60, color: "#0d9488", active: true },
+      onMount: (el) => {
+        const k = $("[name=kind]", el), m = $("[name=month]", el);
+        const sync = () => {
+          const cur = Number(m.value) || e?.month || 6;
+          const names = k.value === "HIJRI" ? S.meta.hijri_months : MONTHS.map((x) => x[0].toUpperCase() + x.slice(1));
+          m.innerHTML = names.map((n, i) => `<option value="${i + 1}" ${i + 1 === cur ? "selected" : ""}>${esc(n)}</option>`).join("");
+        };
+        k.onchange = sync; sync();
+        if (e && ![60, 45, 30, 15, 7, 0].includes(e.notice_days)) $("[name=notice_days]", el).insertAdjacentHTML("beforeend", `<option value="${e.notice_days}" selected>${e.notice_days} jours avant</option>`);
+      },
+      onSubmit: async (d) => { await api(e ? "PUT" : "POST", e ? `/api/events/${e.id}` : "/api/events", d); refreshEventsBadge(); } });
+  };
+  const fix = (e) => {
+    const occ = e.occurrences.filter((o) => o.end >= iso(addDays(new Date(), -400)));
+    modal({ title: `Corriger une date — ${e.name}`, wide: true,
+      body: `<p class="small muted" style="margin-top:0">${e.kind === "HIJRI" ? "Date calculée avec le calendrier hégirien ; corrigez-la quand la date officielle est annoncée (observation du croissant)." : "Corrigez la date d'une année particulière (ex. jour férié déplacé)."}</p>
+        <table class="vo-table"><thead><tr><th>Année</th><th>Date calculée</th><th>Date retenue</th><th>Note</th><th></th></tr></thead><tbody>
+        ${occ.map((o) => `<tr><td><b>${o.occ_year}${e.kind === "HIJRI" ? " H" : ""}</b></td><td class="num">${fmtDate(o.computed)}</td>
+          <td><input type="date" data-y="${o.occ_year}" value="${o.start}"></td><td><input data-note="${o.occ_year}" value="${esc(o.override_note)}" placeholder="ex. annonce officielle"></td>
+          <td class="actions"><button class="btn small primary" data-save="${o.occ_year}">Enregistrer</button>${o.corrected ? `<button class="btn small" data-reset="${o.occ_year}">Date calculée</button>` : ""}</td></tr>`).join("")}</tbody></table>`,
+      buttons: [{ label: "Fermer" }],
+      onMount: (el, close) => {
+        const send = async (y, start) => {
+          try { await api("PUT", `/api/events/${e.id}/override`, { occ_year: Number(y), start_date: start, note: $(`[data-note="${y}"]`, el).value }); toast("Date enregistrée", "ok"); close(); refreshEventsBadge(); }
+          catch (err) { toast(err.message, "error"); }
+        };
+        $$("[data-save]", el).forEach((b) => b.onclick = () => send(b.dataset.save, $(`[data-y="${b.dataset.save}"]`, el).value || null));
+        $$("[data-reset]", el).forEach((b) => b.onclick = () => send(b.dataset.reset, null));
+      } });
+  };
+  $("#ev-new") && ($("#ev-new").onclick = () => form());
+  $$("[data-edit]", view).forEach((b) => b.onclick = () => form(evs.find((x) => x.id === Number(b.dataset.edit))));
+  $$("[data-fix]", view).forEach((b) => b.onclick = () => fix(evs.find((x) => x.id === Number(b.dataset.fix))));
+  $$("[data-del]", view).forEach((b) => b.onclick = async () => {
+    const e = evs.find((x) => x.id === Number(b.dataset.del));
+    if (!(await confirmBox(`Supprimer l'événement « ${e.name} » ?`, "Supprimer"))) return;
+    try { await api("DELETE", `/api/events/${e.id}`); toast("Événement supprimé", "ok"); refreshEventsBadge(); } catch (err) { toast(err.message, "error"); }
   });
 }
 
