@@ -59,6 +59,13 @@ function mediaBadge(m) {
   const label = sp ? (sp.name.length <= 7 ? sp.name : sp.code) : (m || "?");
   return `<span class="badge sup" style="--sc:${esc(sp?.color || "#64748b")}" title="${esc(sp?.name || m)}">${esc(label)}</span>`;
 }
+/** Répétition de la diffusion : « Chaque mois, du 15 au 20 », « Pendant « Ramadan » » (+ prochain passage). */
+function recurInfo(p, withNext = true) {
+  const r = p.recur;
+  if (!r) return "";
+  const pause = withNext && p.diffusion_status === "A_L_ANTENNE" && !r.today;
+  return `<span class="recur" title="Diffusion répétée">↻ ${esc(r.label)}</span>${pause ? `<span class="badge none">${r.next ? `prochain passage le ${fmtDate(r.next)}` : "plus de passage prévu"}</span>` : ""}`;
+}
 function diffBadge(st) { return `<span class="badge ${DIFF_CLS[st] || ""}">${esc(DIFF_LABEL[st] || st)}</span>`; }
 function supportSeg(id, cur, all = "Tous") {
   return `<div class="seg" id="${id}">${[["", all], ...activeSupports().map((x) => [x.code, x.name])].map(([v, l]) => `<button data-v="${esc(v)}" class="${cur === v ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
@@ -381,8 +388,6 @@ async function viewDashboard(view) {
     <div class="page-head"><h1>Tableau de bord</h1><div class="spacer"></div>
       ${can.productions() ? `<button class="btn primary" id="new-prod">+ Nouvelle production</button>` : ""}
     </div>
-    ${d.events.length ? `<div class="event-banner">${d.events.slice(0, 4).map((e) => eventNotice(e)).join("")}
-      ${d.events.length > 4 ? `<a href="#/evenements" class="small">+ ${d.events.length - 4} autre(s) →</a>` : ""}</div>` : ""}
     <div class="kpis">
       <div class="kpi live" data-go="#/productions"><div class="label">Productions à l'antenne</div><div class="value">${k.on_air}</div><div class="hint">${bySup}</div></div>
       <div class="kpi ${k.expiring_7 ? "warn" : ""}" data-urg="soon"><div class="label">Sortent d'antenne ≤ 7 j</div><div class="value">${k.expiring_7}</div><div class="hint">à renouveler</div></div>
@@ -408,7 +413,8 @@ async function viewDashboard(view) {
         ${d.upcoming.length ? `<div class="panel"><div class="panel-head"><h2>Prochaines entrées à l'antenne</h2></div>
           <div class="table-wrap"><table><tbody>${d.upcoming.map((s) => `<tr class="click" data-prod="${s.id}">
             <td>${mediaBadge(s.media)}</td><td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}</div></td>
-            <td>Début <b>${fmtDate(s.start_date)}</b></td><td>${diffBadge(s.diffusion_status)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
+            <td>${s.recur?.next && s.start_date <= d.today ? `Prochain passage <b>${fmtDate(s.recur.next)}</b><div class="sub">${recurInfo(s, false)}</div>` : `Début <b>${fmtDate(s.start_date)}</b>${s.recur ? `<div class="sub">${recurInfo(s, false)}</div>` : ""}`}</td>
+            <td>${s.recur?.next && s.start_date <= d.today ? `<span class="badge none">En pause</span>` : diffBadge(s.diffusion_status)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}
       </div>
       <div>
         <div class="panel">
@@ -428,7 +434,8 @@ async function viewDashboard(view) {
           ].join("") : `<div class="empty">✓ Aucune incohérence détectée</div>`}
         </div>
       </div>
-    </div>`;
+    </div>
+    ${eventsPanel(d.events)}`;
 
   const drawOnAir = () => {
     let list = d.on_air.filter((s) => (!f.media || s.media === f.media) && (!f.client || String(s.client_id) === String(f.client)));
@@ -437,7 +444,7 @@ async function viewDashboard(view) {
     $("#onair").innerHTML = list.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Écrans</th><th>Début</th><th>Sortie d'antenne</th><th>Échéance</th></tr></thead><tbody>
       ${list.map((s) => `<tr class="click" data-prod="${s.id}">
         <td>${mediaBadge(s.media)}</td>
-        <td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}${s.reference ? " · " + esc(s.reference) : ""} · ${s.duration_sec}s</div></td>
+        <td><div class="title">${esc(s.title)}</div><div class="sub">${esc(s.client_name)}${s.reference ? " · " + esc(s.reference) : ""} · ${s.duration_sec}s</div>${s.recur ? `<div class="sub">${recurInfo(s)}</div>` : ""}</td>
         <td class="small">${s.placements.map((p) => esc(p.slot_name) + (p.passages_per_day > 1 ? ` ×${p.passages_per_day}` : "")).join("<br>") || "—"}</td>
         <td class="num">${fmtDate(s.start_date)}</td>
         <td class="end-date">${fmtDate(s.end_date)}</td>
@@ -531,7 +538,7 @@ async function viewPlanning(view) {
         const err = c.items.some((i) => i.has_error);
         return `<td class="${cls}"><span class="mcount ${c.overload ? "over" : err ? "err" : ""}" title="${esc(tip)}\n${c.used_sec}s / ${c.capacity_sec}s" data-cell="${d}|${s.id}">${c.items.length}</span></td>`;
       }
-      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${DIFF_CLS[i.status] || ""} ${i.has_error ? "err" : ""} ${i.history ? "hist" : ""}" data-prod="${i.production_id}" ${i.history ? 'data-hist="1"' : ""} title="${i.history ? "Historique — " : ""}${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}${i.history ? "" : " — " + esc(DIFF_LABEL[i.status] || "")}">${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
+      return `<td class="${cls}">${c.items.map((i) => `<span class="chip ${DIFF_CLS[i.status] || ""} ${i.has_error ? "err" : ""} ${i.history ? "hist" : ""}" data-prod="${i.production_id}" ${i.history ? 'data-hist="1"' : ""} title="${i.history ? "Historique — " : ""}${esc(i.title)} — ${esc(i.client_name)} — ${i.duration_sec}s × ${i.passages}${i.history ? "" : " — " + esc(DIFF_LABEL[i.status] || "")}">${i.recur ? `<span class="x" title="Diffusion répétée">↻</span> ` : ""}${esc(i.title)} <span class="x">×${i.passages}</span></span>`).join("")}
         <div class="fill ${c.overload ? "over" : ""}">${c.used_sec}/${c.capacity_sec}s</div></td>`;
     }).join("")}</tr>`).join("")).join("");
 
@@ -541,7 +548,6 @@ async function viewPlanning(view) {
       ${can.events() ? `<button class="btn no-print" id="p-events">★ Événements</button>` : ""}
       <button class="btn no-print" id="p-print">🖨 Imprimer</button>
       ${can.diffusion() ? `<button class="btn primary" id="new-diff">+ Programmer une production</button>` : ""}</div>
-    ${planEventsBanner(data)}
     ${printHead("Planning prévisionnel de diffusion", `${title}${P.media ? " · " + supName(P.media) : ""}${P.client ? " · " + (clients.find((c) => String(c.id) === String(P.client))?.name || "") : ""}`)}
     <div class="toolbar">
       <div class="seg" id="p-view">${[["day", "Jour"], ["week", "Semaine"], ["month", "Mois"]].map(([v, l]) => `<button data-v="${v}" class="${P.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -562,6 +568,7 @@ async function viewPlanning(view) {
         <span class="muted">Chiffres : secondes programmées / capacité de l'écran. Les jours passés restent tels qu'ils étaient programmés, même si une production est ensuite modifiée, archivée ou supprimée.</span>
       </div>
     </div>
+    ${planEventsBanner(data)}
     <div class="panel"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) de programmation</span></div>
       ${data.overloads.length || data.issues.length ? [
         ...data.overloads.map((o) => `<div class="issue"><span class="badge error">Écran saturé</span><span>${esc(data.slots.find((s) => s.id === o.slot_id)?.name)} — ${weekday(o.date)} ${fmtDate(o.date)} : <b class="num">${o.used_sec}s</b> programmées pour ${o.capacity_sec}s disponibles</span></div>`),
@@ -627,7 +634,7 @@ async function viewProductions(view) {
           <td><span class="badge ${p.stage === "PRET" ? "ok" : "none"}">${esc(STAGE_SHORT[p.stage])}</span></td>
           <td class="num">${p.duration_sec}s</td>
           <td class="small">${p.placements.map((x) => esc(x.slot_name) + (x.passages_per_day > 1 ? ` ×${x.passages_per_day}` : "")).join("<br>") || "—"}</td>
-          <td class="num small">${p.start_date ? daysMask(p.active_days) : "—"}</td>
+          <td class="num small">${p.start_date ? daysMask(p.active_days) : "—"}${p.recur ? `<div class="recur-cell">${recurInfo(p)}</div>` : ""}</td>
           <td class="num small">${p.start_date ? `${fmtDate(p.start_date)} → <b>${fmtDate(p.end_date)}</b>` : "—"}</td>
           <td>${diffBadge(p.diffusion_status)}</td><td>${p.start_date ? expiryBadge(p.expiry) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Aucune production</div>`}</div>`;
     } else {
@@ -701,6 +708,7 @@ async function openProduction(id) {
           ${p.start_date ? `<dl class="props">
             <dt>Période</dt><dd class="num">${fmtDate(p.start_date)} → <span class="end-date">${fmtDate(p.end_date)}</span> ${expiryBadge(p.expiry)}</dd>
             <dt>Jours</dt><dd class="num">${daysMask(p.active_days)}</dd>
+            ${p.recur ? `<dt>Répétition</dt><dd>${recurInfo(p, false)}<div class="small muted">${p.recur.days} jour(s) de diffusion sur la période${p.recur.next ? ` · prochain passage le <b>${fmtDate(p.recur.next)}</b>` : ""}</div></dd>` : ""}
             <dt>Écrans</dt><dd>${p.placements.map((x) => `${esc(x.slot_name)} <span class="muted small">${esc(catName(x.slot_category))}${x.start_time ? " · " + x.start_time : ""}</span> — ${x.passages_per_day} passage(s)/jour`).join("<br>") || "—"}</dd>
             ${p.diffusion_notes ? `<dt>Notes</dt><dd>${esc(p.diffusion_notes)}</dd>` : ""}</dl>`
             : `<p class="muted">Pas encore programmée.${can.diffusion() ? " Utilisez « Programmer la diffusion »." : ""}${p.stage !== "PRET" ? " Elle sera bonne à diffuser à l'étape « Prêt antenne »." : ""}</p>`}
@@ -764,12 +772,22 @@ function drawVoices(box, p) {
 }
 
 /** Bloc « programmation à l'antenne » : période, jours, écrans du support (avec passages par jour). */
-function diffusionBlock(box, p, slots, getMedia) {
+function diffusionBlock(box, p, slots, getMedia, evs = []) {
   const placed = new Map((p.placements || []).map((x) => [x.slot_id, x.passages_per_day]));
   const days = p.active_days || "1111111";
+  const rk = p.recur_kind || "";
+  const dayOpts = (v) => Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}" ${Number(v) === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("");
+  const evOpts = evs.filter((e) => e.active || e.id === p.recur_event_id).map((e) => `<option value="${e.id}" ${e.id === p.recur_event_id ? "selected" : ""}>${esc(e.name)}${e.next ? ` — prochaine fois le ${fmtDate(e.next.start)}` : ""}</option>`).join("");
   box.innerHTML = `<div class="form-grid">
     <label>Début de diffusion<input name="d_start" type="date" value="${p.start_date || ""}"></label>
     <label>Fin de diffusion (sortie d'antenne)<input name="d_end" type="date" value="${p.end_date || ""}"></label>
+    <div class="full recur-box"><label style="margin-bottom:6px">Répétition</label>
+      <div class="seg wrap" data-recur>${[["", "Tous les jours de la période"], ["MENSUEL", "↻ Chaque mois, certains jours"], ["EVENEMENT", "★ Pendant un événement annuel"]].map(([v, l]) => `<button type="button" data-rk="${v}" class="${rk === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <div class="recur-opt" data-for="MENSUEL">Chaque mois du <select name="r_from">${dayOpts(p.recur_from || 15)}</select> au <select name="r_to">${dayOpts(p.recur_to || 20)}</select>
+        <span class="small muted">— ex. du 15 au 20 ; du 25 au 5 = à cheval sur deux mois ; 31 = dernier jour du mois</span></div>
+      <div class="recur-opt" data-for="EVENEMENT">${evOpts ? `Passer seulement pendant <select name="r_event">${evOpts}</select>
+        <span class="small muted">— chaque année, aux dates de l'événement (dates corrigées comprises), dans la période ci-dessus</span>` : `<span class="muted">Aucun événement annuel : créez-en un dans « Événements annuels ».</span>`}</div>
+    </div>
     <label class="full">Jours de diffusion<div class="days">${DAYS.map((d, i) => `<label><input type="checkbox" data-day="${i}" ${days[i] === "1" ? "checked" : ""}><span>${d}</span></label>`).join("")}
       <button type="button" class="btn small ghost" data-days="1111111">Tous</button><button type="button" class="btn small ghost" data-days="1111100">Semaine</button><button type="button" class="btn small ghost" data-days="0000011">Week-end</button></div></label>
     <div class="full"><label style="margin-bottom:4px">Écrans / positions et rotation (passages par jour)</label><div class="slot-pick" data-slots></div></div>
@@ -786,6 +804,13 @@ function diffusionBlock(box, p, slots, getMedia) {
     $$("[data-slot]", box).forEach((c) => c.onchange = () => { if (c.checked) placed.set(Number(c.dataset.slot), 1); else placed.delete(Number(c.dataset.slot)); });
   };
   $$("[data-days]", box).forEach((b) => b.onclick = () => $$("[data-day]", box).forEach((c, i) => c.checked = b.dataset.days[i] === "1"));
+  let kind = rk;
+  const syncRecur = () => {
+    $$("[data-rk]", box).forEach((b) => b.classList.toggle("on", b.dataset.rk === kind));
+    $$(".recur-opt", box).forEach((o) => o.classList.toggle("hidden", o.dataset.for !== kind));
+  };
+  $$("[data-rk]", box).forEach((b) => b.onclick = () => { kind = b.dataset.rk; syncRecur(); });
+  syncRecur();
   drawSlots();
   return {
     redraw: drawSlots,
@@ -794,15 +819,20 @@ function diffusionBlock(box, p, slots, getMedia) {
         start_date: $("[name=d_start]", box).value || null, end_date: $("[name=d_end]", box).value || null,
         active_days: $$("[data-day]", box).map((c) => (c.checked ? "1" : "0")).join(""), diffusion_notes: $("[name=d_notes]", box).value.trim(),
         placements: $$("[data-slot]", box).filter((c) => c.checked).map((c) => ({ slot_id: Number(c.dataset.slot), passages_per_day: Number($(`[data-pass="${c.dataset.slot}"]`, box).value) || 1 })),
+        recur_kind: kind,
+        recur_from: kind === "MENSUEL" ? Number($("[name=r_from]", box).value) : null,
+        recur_to: kind === "MENSUEL" ? Number($("[name=r_to]", box).value) : null,
+        recur_event_id: kind === "EVENEMENT" && $("[name=r_event]", box) ? Number($("[name=r_event]", box).value) : null,
       };
+      if (kind === "EVENEMENT" && !d.recur_event_id) throw new Error("Choisissez l'événement annuel pendant lequel la production doit passer");
       if (!!d.start_date !== !!d.end_date) throw new Error("Indiquez la date de début ET la date de fin de diffusion (ou laissez les deux vides)");
       if (d.start_date && d.end_date < d.start_date) throw new Error("Période invalide : la date de fin précède la date de début");
       if (d.start_date && !d.active_days.includes("1")) throw new Error("Sélectionnez au moins un jour de diffusion");
       if (!d.start_date) d.placements = [];
       return d;
     },
-    changed: (d) => JSON.stringify([d.start_date, d.end_date, d.active_days, d.diffusion_notes || "", d.placements.map((x) => [x.slot_id, x.passages_per_day]).sort()])
-      !== JSON.stringify([p.start_date || null, p.end_date || null, p.active_days || "1111111", p.diffusion_notes || "", (p.placements || []).map((x) => [x.slot_id, x.passages_per_day]).sort()]),
+    changed: (d) => JSON.stringify([d.start_date, d.end_date, d.active_days, d.diffusion_notes || "", d.placements.map((x) => [x.slot_id, x.passages_per_day]).sort(), d.recur_kind, d.recur_from, d.recur_to, d.recur_event_id])
+      !== JSON.stringify([p.start_date || null, p.end_date || null, p.active_days || "1111111", p.diffusion_notes || "", (p.placements || []).map((x) => [x.slot_id, x.passages_per_day]).sort(), p.recur_kind || "", p.recur_from ?? null, p.recur_to ?? null, p.recur_event_id ?? null]),
   };
 }
 
@@ -813,14 +843,15 @@ async function saveDiffusion(prodId, d) {
   return saved;
 }
 
-async function diffusionForm(p) {
-  const slots = await ref("slots", true);
+async function diffusionForm(p, preset = null) {
+  const [slots, evs] = await Promise.all([ref("slots", true), GET("/api/events")]);
+  if (preset) p = { ...p, ...preset };
   let block;
   modal({
     title: `Diffusion — ${p.title}`, wide: true,
     body: `<p class="muted small" style="margin-top:0">${mediaBadge(p.media)} ${esc(p.client_name)} · ${p.duration_sec}s · étape : <b>${esc(STAGE_LABEL[p.stage])}</b>${p.stage !== "PRET" ? " — la production devra être « Prêt antenne » avant le premier jour de diffusion" : ""}</p>
       <div id="diff-box"></div><div class="form-error" style="margin-top:12px"></div>`,
-    onMount: (el) => { block = diffusionBlock($("#diff-box", el), p, slots, () => p.media); },
+    onMount: (el) => { block = diffusionBlock($("#diff-box", el), p, slots, () => p.media, evs); },
     buttons: [{ label: "Annuler" }, { label: "Enregistrer", cls: "primary", action: async () => {
       const d = block.read();
       if (d.start_date && !d.placements.length && !(await confirmBox("Aucun écran n'est sélectionné : la production n'apparaîtra pas dans le planning. Continuer ?", "Continuer", "primary"))) return false;
@@ -831,10 +862,12 @@ async function diffusionForm(p) {
 }
 
 /** Planning : choisir la production à programmer (ou en créer une). */
-async function pickForDiffusion() {
-  const list = (await GET("/api/productions")).filter((p) => ["NON_PROGRAMMEE", "TERMINEE"].includes(p.diffusion_status));
+async function pickForDiffusion(preset = null, title = "Programmer une production") {
+  const all = await GET("/api/productions");
+  // pour une répétition (mensuelle / événement), on peut aussi choisir une production déjà programmée
+  const list = preset ? all : all.filter((p) => ["NON_PROGRAMMEE", "TERMINEE"].includes(p.diffusion_status));
   const m = modal({
-    title: "Programmer une production", wide: true,
+    title, wide: true,
     body: `<input type="search" id="pk-q" placeholder="Filtrer…" style="width:100%;margin-bottom:10px">
       <div class="table-wrap" id="pk-list"></div>`,
     buttons: [...(can.productions() ? [{ label: "+ Nouvelle production", left: true, action: () => { productionForm(); } }] : []), { label: "Fermer" }],
@@ -843,9 +876,15 @@ async function pickForDiffusion() {
         const items = list.filter((p) => !q || [p.title, p.client_name, p.reference].join(" ").toLowerCase().includes(q.toLowerCase()));
         $("#pk-list", el).innerHTML = items.length ? `<table><tbody>${items.map((p) => `<tr class="click" data-pick="${p.id}"><td>${mediaBadge(p.media)}</td>
           <td><div class="title">${esc(p.title)}</div><div class="sub">${esc(p.client_name)} · ${p.duration_sec}s</div></td>
-          <td><span class="badge ${p.stage === "PRET" ? "ok" : "none"}">${esc(STAGE_SHORT[p.stage])}</span></td><td>${diffBadge(p.diffusion_status)}</td></tr>`).join("")}</tbody></table>`
+          <td><span class="badge ${p.stage === "PRET" ? "ok" : "none"}">${esc(STAGE_SHORT[p.stage])}</span></td><td>${diffBadge(p.diffusion_status)}${p.recur ? `<div class="small">${recurInfo(p, false)}</div>` : ""}</td></tr>`).join("")}</tbody></table>`
           : `<div class="empty">Aucune production à programmer${q ? " pour ce filtre" : ""}.</div>`;
-        $$("[data-pick]", el).forEach((r) => r.onclick = () => { close(); diffusionForm(list.find((p) => p.id === Number(r.dataset.pick))); });
+        $$("[data-pick]", el).forEach((r) => r.onclick = async () => {
+          close();
+          const p = list.find((x) => x.id === Number(r.dataset.pick));
+          if (preset?.recur_kind === "MENSUEL" && p.recur_kind === "MENSUEL") preset = null;  // garder ses jours actuels
+          const pre = preset && !p.start_date ? { ...preset, start_date: iso(new Date()), end_date: iso(new Date(new Date().getFullYear() + 1, 11, 31)) } : preset;
+          diffusionForm(p.start_date ? await GET(`/api/productions/${p.id}`) : p, pre);
+        });
       };
       draw();
       $("#pk-q", el).oninput = (e) => draw(e.target.value);
@@ -855,7 +894,7 @@ async function pickForDiffusion() {
 }
 
 async function productionForm(p = null, preset = null) {
-  const [clients, campaigns, slots] = await Promise.all([ref("clients", true), ref("campaigns", true), ref("slots", true)]);
+  const [clients, campaigns, slots, evs] = await Promise.all([ref("clients", true), ref("campaigns", true), ref("slots", true), can.diffusion() ? GET("/api/events") : []]);
   if (!clients.length) { toast("Créez d'abord un client.", "error"); return; }
   const editing = !!p;
   const v = p || { media: activeSupports()[0]?.code || "TV", stage: "BRIEF", duration_sec: 30, client_id: clients[0].id, ...(preset || {}) };
@@ -904,7 +943,7 @@ async function productionForm(p = null, preset = null) {
       $$("[data-f-rec]", el).forEach((c) => c.addEventListener("change", () => { if (c.checked) $(`[data-f-req="${c.dataset.fRec}"]`, el).checked = true; }));
       $$("[data-f-req]", el).forEach((c) => c.addEventListener("change", () => { if (!c.checked) $(`[data-f-rec="${c.dataset.fReq}"]`, el).checked = false; }));
       if (withDiff) {
-        block = diffusionBlock($("#pf-diff", el), v, slots, () => $("[name=media]", el).value);
+        block = diffusionBlock($("#pf-diff", el), v, slots, () => $("[name=media]", el).value, evs);
         $("[name=media]", el).addEventListener("change", () => block.redraw());
       }
     },
@@ -1440,18 +1479,41 @@ async function viewReference(view) {
 }
 
 // ====================================================================== Événements annuels
-function eventNotice(e) {
-  return `<div class="ev-note ${e.level}" style="--ec:${esc(e.color)}" data-go-ev="1"><span class="ev-star">★</span>
-    <span><b>${esc(e.name)}</b> <span class="small">${esc(e.message)}</span>${e.notes ? `<br><span class="small muted">${esc(e.notes)}</span>` : ""}</span>
-    ${e.level === "now" ? `<span class="badge ok">en cours</span>` : `<span class="badge ${e.days_left <= 30 ? "warning" : "none"}">J-${e.days_left}</span>`}</div>`;
+const MONTHS_SHORT = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+
+/** Carte d'un événement qui approche : grande date, nom, période, compte à rebours. */
+function eventCard(e) {
+  const d = parseISO(e.start);
+  const when = e.end !== e.start ? `${weekday(e.start)} ${fmtDate(e.start)} → ${weekday(e.end)} ${fmtDate(e.end)}` : `${weekday(e.start)} ${fmtDate(e.start)}`;
+  const est = e.kind === "HIJRI" && !e.corrected;
+  const count = e.level === "now" ? `<b>En cours</b><span>jusqu'au ${fmtDate(e.end).slice(0, 5)}</span>`
+    : `<b>J-${e.days_left}</b><span>${e.days_left === 1 ? "demain" : `dans ${e.days_left} jours`}</span>`;
+  return `<div class="ev-card ${e.level}" style="--ec:${esc(e.color)}" data-go-ev="1" title="${esc(e.message || "")}">
+    <div class="ev-date"><b>${d.getDate()}</b><span>${MONTHS_SHORT[d.getMonth()]}</span><i>${d.getFullYear()}</i></div>
+    <div class="ev-body"><div class="ev-name">${esc(e.name)}</div>
+      <div class="ev-when">${when}${est ? ` <span class="badge warning" title="Date calculée (calendrier hégirien) : à confirmer">estimée</span>` : ""}</div>
+      ${e.notes ? `<div class="ev-notes-txt">${esc(e.notes)}</div>` : ""}</div>
+    <div class="ev-count">${count}</div></div>`;
 }
 
+function eventsPanel(list) {
+  return `<div class="panel ev-panel"><div class="panel-head"><h2>★ Événements à venir</h2>
+      <span class="muted small">fêtes et temps forts annoncés selon le préavis de chacun (1 ou 2 mois…)</span><div class="spacer"></div>
+      <a href="#/evenements" class="small">Tous les événements →</a></div>
+    ${list.length ? `<div class="ev-grid">${list.map(eventCard).join("")}</div>` : `<div class="empty">Aucun événement annoncé pour le moment</div>`}</div>`;
+}
+
+/** Planning : événements de la période affichée, en bas du planning. */
 function planEventsBanner(data) {
   const seen = new Map();
-  for (const [d, list] of Object.entries(data.events || {})) for (const e of list) if (!seen.has(e.event_id)) seen.set(e.event_id, { ...e, date: d });
+  for (const d of Object.keys(data.events || {}).sort()) for (const e of data.events[d]) {
+    const cur = seen.get(e.event_id) || { ...e, from: d };
+    cur.to = d; seen.set(e.event_id, cur);
+  }
   if (!seen.size) return "";
-  return `<div class="event-banner slim no-print">${[...seen.values()].map((e) => `<span class="ev-pill" style="--ec:${esc(e.color)}">★ ${esc(e.name)} <span class="small">${e.first ? "dès le " + fmtDate(e.date).slice(0, 5) : "en cours"}${e.days > 1 ? ` · ${e.days} j` : ""}</span></span>`).join("")}
-    <span class="muted small">sur la période affichée</span></div>`;
+  return `<div class="panel ev-panel no-print"><div class="panel-head"><h2>★ Événements sur la période</h2><div class="spacer"></div><a href="#/evenements" class="small">Événements annuels →</a></div>
+    <div class="ev-list">${[...seen.values()].map((e) => `<div class="ev-line" style="--ec:${esc(e.color)}"><i></i><b>${esc(e.name)}</b>
+      <span class="muted">${e.from === e.to ? `${weekday(e.from)} ${fmtDate(e.from)}` : `du ${weekday(e.from)} ${fmtDate(e.from)} au ${weekday(e.to)} ${fmtDate(e.to)}`}${e.days > 1 ? ` · ${e.days} jours au total` : ""}</span></div>`).join("")}</div></div>`;
 }
 
 let _evShown = false;
@@ -1471,15 +1533,14 @@ async function refreshEventsBadge() {
 }
 
 async function viewEvents(view) {
-  const evs = await GET("/api/events");
-  const notes = await GET("/api/events/notifications");
+  const [evs, notes, prods] = await Promise.all([GET("/api/events"), GET("/api/events/notifications"), GET("/api/productions")]);
   const editable = can.events();
   const today = iso(new Date());
-  view.innerHTML = `<div class="page-head"><h1>Événements annuels</h1><span class="muted">Fêtes et temps forts qui reviennent chaque année</span><div class="spacer"></div>
+  const rec = prods.filter((p) => p.recur && p.diffusion_status !== "TERMINEE");
+  view.innerHTML = `<div class="page-head"><h1>Événements annuels</h1><span class="muted">Fêtes, temps forts et vidéos qui reviennent</span><div class="spacer"></div>
+      ${can.diffusion() ? `<button class="btn" id="ev-monthly">↻ Vidéo chaque mois</button>` : ""}
       ${editable ? `<button class="btn primary" id="ev-new">+ Nouvel événement</button>` : ""}</div>
-    ${notes.length ? `<div class="panel"><div class="panel-head"><h2>Notifications</h2><span class="muted small">événements qui approchent (selon le préavis de chacun) ou en cours</span></div>
-      <div class="panel-body ev-notes">${notes.map(eventNotice).join("")}</div></div>` : ""}
-    <div class="panel table-wrap"><table><thead><tr><th>Événement</th><th>Règle</th><th>Prochaine date</th><th>Durée</th><th>Préavis</th><th>État</th><th></th></tr></thead><tbody>
+    <div class="panel table-wrap"><table><thead><tr><th>Événement</th><th>Règle</th><th>Prochaine date</th><th>Durée</th><th>Préavis</th><th>Vidéos</th><th>État</th><th></th></tr></thead><tbody>
     ${evs.map((e) => {
       const n = e.next;
       const left = n ? Math.round((parseISO(n.start) - parseISO(today)) / 86400000) : null;
@@ -1489,12 +1550,25 @@ async function viewEvents(view) {
           ${n.corrected ? `<span class="badge ok" title="${esc(n.override_note || "")}">date corrigée</span>` : e.kind === "HIJRI" ? `<span class="badge warning" title="Date calculée (calendrier hégirien tabulaire) : à confirmer selon l'annonce officielle">estimée</span>` : ""}
           <div class="sub">${left > 0 ? `dans ${left} jour(s)` : left !== null && left <= 0 ? "en cours" : ""}</div>` : "—"}</td>
         <td class="num">${e.duration_days} j</td><td class="num">${e.notice_days ? `${e.notice_days} j${e.notice_days >= 55 ? " (2 mois)" : e.notice_days >= 28 ? " (1 mois)" : ""}` : "aucun"}</td>
+        <td class="num">${e.productions ? `<span class="badge ok">${e.productions}</span>` : `<span class="muted">0</span>`}</td>
         <td>${e.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`}</td>
-        <td class="actions">${editable ? `${e.kind === "HIJRI" || e.occurrences.length ? `<button class="btn small" data-fix="${e.id}">Corriger une date</button>` : ""}<button class="btn small" data-edit="${e.id}">Modifier</button><button class="btn small danger" data-del="${e.id}">✕</button>` : ""}</td></tr>`;
-    }).join("") || `<tr><td colspan="7" class="empty">Aucun événement</td></tr>`}</tbody></table></div>
+        <td class="actions">${can.diffusion() && e.active ? `<button class="btn small" data-ev-prog="${e.id}" title="Faire passer une vidéo pendant cet événement, chaque année">▶ Programmer une vidéo</button>` : ""}${editable ? `${e.kind === "HIJRI" || e.occurrences.length ? `<button class="btn small" data-fix="${e.id}">Corriger une date</button>` : ""}<button class="btn small" data-edit="${e.id}">Modifier</button><button class="btn small danger" data-del="${e.id}">✕</button>` : ""}</td></tr>`;
+    }).join("") || `<tr><td colspan="8" class="empty">Aucun événement</td></tr>`}</tbody></table></div>
+    <div class="panel"><div class="panel-head"><h2>↻ Vidéos qui reviennent</h2><span class="muted small">chaque mois à dates fixes ou pendant un événement annuel</span></div>
+      ${rec.length ? `<div class="table-wrap"><table><thead><tr><th>Support</th><th>Production</th><th>Répétition</th><th>Période</th><th>Prochain passage</th><th>Diffusion</th></tr></thead><tbody>
+        ${rec.map((p) => `<tr class="click" data-prod="${p.id}"><td>${mediaBadge(p.media)}</td>
+          <td><div class="title">${esc(p.title)}</div><div class="sub">${esc(p.client_name)} · ${p.duration_sec}s · ${p.placements.map((x) => esc(x.slot_name)).join(", ") || "aucun écran"}</div></td>
+          <td><span class="recur">↻ ${esc(p.recur.label)}</span><div class="sub">${p.recur.days} jour(s) sur la période</div></td>
+          <td class="num small">${fmtDate(p.start_date)} → <b>${fmtDate(p.end_date)}</b></td>
+          <td class="num">${p.recur.today ? `<span class="badge EN_COURS live">aujourd'hui</span>` : p.recur.next ? `${weekday(p.recur.next)} ${fmtDate(p.recur.next)}` : "—"}</td>
+          <td>${diffBadge(p.diffusion_status)}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Aucune vidéo répétée. ${can.diffusion() ? "Utilisez « ↻ Vidéo chaque mois » (ex. du 15 au 20 de chaque mois) ou « ▶ Programmer une vidéo » sur un événement." : ""}</div>`}
+    </div>
     <div class="panel"><div class="panel-body small muted">Les fêtes du calendrier hégirien (Ramadan, Aïd el-Fitr, Aïd el-Adha…) sont <b>calculées automatiquement</b> chaque année.
       Le début réel dépend de l'observation du croissant lunaire : quand la date officielle est annoncée, utilisez « Corriger une date » pour l'année concernée.
-      Une <b>notification</b> apparaît sur le tableau de bord et dans le planning dès que l'événement entre dans son délai de préavis (1 ou 2 mois…).</div></div>`;
+      Une <b>notification</b> apparaît sur le tableau de bord et dans le planning dès que l'événement entre dans son délai de préavis (1 ou 2 mois…).
+      Une vidéo programmée « pendant un événement » passe automatiquement chaque année aux dates de l'événement, dans sa période de diffusion.</div></div>
+    ${eventsPanel(notes)}`;
 
   const form = (e = null) => {
     const fields = [
@@ -1541,6 +1615,13 @@ async function viewEvents(view) {
       } });
   };
   $("#ev-new") && ($("#ev-new").onclick = () => form());
+  $("#ev-monthly") && ($("#ev-monthly").onclick = () => pickForDiffusion({ recur_kind: "MENSUEL", recur_from: 15, recur_to: 20 }, "Vidéo qui revient chaque mois — choisir la production"));
+  $$("[data-ev-prog]", view).forEach((b) => b.onclick = () => {
+    const e = evs.find((x) => x.id === Number(b.dataset.evProg));
+    pickForDiffusion({ recur_kind: "EVENEMENT", recur_event_id: e.id }, `Vidéo pendant « ${e.name} » — choisir la production`);
+  });
+  $$("[data-go-ev]", view).forEach((el) => el.onclick = () => el.scrollIntoView({ behavior: "smooth", block: "center" }));
+  bindRows(view);
   $$("[data-edit]", view).forEach((b) => b.onclick = () => form(evs.find((x) => x.id === Number(b.dataset.edit))));
   $$("[data-fix]", view).forEach((b) => b.onclick = () => fix(evs.find((x) => x.id === Number(b.dataset.fix))));
   $$("[data-del]", view).forEach((b) => b.onclick = async () => {
