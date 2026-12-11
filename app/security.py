@@ -60,7 +60,8 @@ def user_from_token(conn: sqlite3.Connection, token: str | None) -> dict[str, An
     if not token:
         return None
     r = conn.execute(
-        "SELECT u.id, u.username, u.full_name, u.role, u.active, u.must_change_password, s.expires_at"
+        "SELECT u.id, u.username, u.full_name, u.role, u.active, u.must_change_password, u.permissions,"
+        " u.job_title_id, u.color, s.expires_at"
         " FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?",
         (_token_hash(token),),
     ).fetchone()
@@ -68,7 +69,19 @@ def user_from_token(conn: sqlite3.Connection, token: str | None) -> dict[str, An
         return None
     user = dict(r)
     user.pop("expires_at", None)
+    user["perms"] = user_perms(user)
     return user
+
+
+def user_perms(u: dict[str, Any]) -> list[str]:
+    """Droits effectifs : l'administrateur a tout, les autres ce que l'administrateur a coché."""
+    if u.get("role") == "admin":
+        return list(config.PERMISSIONS)
+    return [p for p in (u.get("permissions") or "").split(",") if p in config.PERMISSIONS]
+
+
+def has_perm(u: dict[str, Any], perm: str) -> bool:
+    return perm in user_perms(u)
 
 
 def _extract_token(authorization: str | None) -> str | None:
@@ -97,11 +110,27 @@ def require_roles(*roles: str) -> Callable[..., dict[str, Any]]:
     return checker
 
 
-# Raccourcis de rôles
+def require_perm(perm: str) -> Callable[..., dict[str, Any]]:
+    label = config.PERMISSIONS[perm].split(":")[0]
+
+    def checker(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+        if perm not in user["perms"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"Droits insuffisants : « {label} » n'est pas autorisé "
+                                                           "pour votre compte (voir l'administrateur)")
+        return user
+
+    return checker
+
+
+# Raccourcis : rôles et droits
 ANY_ROLE = require_roles(*config.ROLES)
 ADMIN = require_roles("admin")
-COMMERCIAL = require_roles("admin", "commercial")
-PRODUCTION = require_roles("admin", "commercial", "production")
+CAN_CLIENTS = require_perm("clients")
+CAN_PRODUCTIONS = require_perm("productions")
+CAN_DIFFUSION = require_perm("diffusion")
+CAN_PROSPECTION = require_perm("prospection")
+CAN_COURRIER = require_perm("courrier")
+CAN_EVENTS = require_perm("evenements")
 
 
 def audit(conn: sqlite3.Connection, user: dict[str, Any] | None, action: str, entity: str,

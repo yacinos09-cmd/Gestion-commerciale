@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "RégieMédia"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 
 def _base_dir() -> Path:
@@ -44,7 +44,39 @@ ROLE_LABELS = {
     "lecture": "Lecture seule / Direction",
 }
 
-MEDIA = ("TV", "RADIO")
+# Supports, catégories d'écran, formats, langues de voix off et intitulés de poste sont des
+# listes de référence modifiables par l'administrateur (table ref_items). Valeurs initiales :
+DEFAULT_SUPPORTS = (("TV", "Télévision", "#2563eb"), ("RADIO", "Radio", "#7c3aed"))
+DEFAULT_SLOT_CATEGORIES = (("AVANT_JT", "Avant les Journaux", "TV"), ("APRES_JT", "Après les Journaux", "TV"),
+                           ("PROGRAMME", "Dans les programmes", "TV"), ("RADIO", "Écran radio", "RADIO"))
+DEFAULT_FORMATS = (("Spot 15 s", 15), ("Spot 20 s", 20), ("Spot 30 s", 30), ("Spot 45 s", 45), ("Spot 60 s", 60),
+                   ("Jingle", 10), ("Billboard / parrainage", 10), ("Publireportage", 120))
+DEFAULT_JOB_TITLES = ("Directeur commercial", "Chef de publicité", "Commercial terrain", "Assistant(e) commercial(e)",
+                      "Chargé(e) de production", "Réalisateur / monteur", "Direction")
+REF_KINDS = {
+    "supports": "Supports de diffusion",
+    "slot_categories": "Catégories d'écran",
+    "formats": "Formats",
+    "voice_langs": "Langues de voix off",
+    "job_titles": "Intitulés de poste",
+}
+
+# Droits dans l'application, cochables par personne par l'administrateur.
+# Le rôle (profil) ne sert plus qu'à proposer des droits par défaut ; l'administrateur a tous les droits.
+PERMISSIONS = {
+    "clients": "Clients et campagnes : créer, modifier",
+    "productions": "Productions : créer, modifier, étapes, voix off",
+    "diffusion": "Programmation de la diffusion : dates, jours, créneaux",
+    "prospection": "Planning de prospection : avoir et gérer ses rendez-vous",
+    "courrier": "Courrier arrivé : enregistrer, traiter, archiver",
+    "evenements": "Événements annuels du planning : créer, corriger les dates",
+}
+ROLE_DEFAULT_PERMISSIONS = {
+    "admin": tuple(PERMISSIONS),
+    "commercial": ("clients", "productions", "diffusion", "prospection", "courrier"),
+    "production": ("productions", "courrier"),
+    "lecture": (),
+}
 
 STAGES = ("BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET")
 STAGE_LABELS = {
@@ -55,21 +87,18 @@ STAGE_LABELS = {
     "PRET": "Prêt antenne",
 }
 
-SPOT_STATUSES = ("EN_PRODUCTION", "VALIDE", "EN_COURS", "TERMINE")
-SPOT_STATUS_LABELS = {
-    "EN_PRODUCTION": "En production",
-    "VALIDE": "Validé / Bon à diffuser",
-    "EN_COURS": "En cours",
-    "TERMINE": "Terminé",
+# Statut de diffusion d'une production (calculé à partir de l'étape et des dates)
+DIFFUSION_LABELS = {
+    "NON_PROGRAMMEE": "Non programmée",
+    "EN_PRODUCTION": "Programmée, pas prête",
+    "PROGRAMMEE": "Programmée",
+    "A_L_ANTENNE": "À l'antenne",
+    "TERMINEE": "Diffusion terminée",
 }
 
-SLOT_CATEGORIES = ("AVANT_JT", "APRES_JT", "PROGRAMME", "RADIO")
-SLOT_CATEGORY_LABELS = {
-    "AVANT_JT": "Avant les Journaux",
-    "APRES_JT": "Après les Journaux",
-    "PROGRAMME": "Dans les programmes",
-    "RADIO": "Écran radio",
-}
+# Mois du calendrier hégirien
+HIJRI_MONTHS = ("Mouharram", "Safar", "Rabi al-awwal", "Rabi ath-thani", "Joumada al-oula", "Joumada ath-thania",
+                "Rajab", "Chaabane", "Ramadan", "Chawwal", "Dhou al-qi'da", "Dhou al-hijja")
 
 # Couleurs distinctes attribuées aux commerciaux (planning de prospection).
 # Le vert, l'orange et le rouge sont réservés aux résultats des rendez-vous.
@@ -86,8 +115,7 @@ VISIT_RESULT_LABELS = {
     "MAUVAIS": "Mauvais résultat",
 }
 
-VOICE_LANGS = ("AF", "FR", "AR", "SO", "EN")
-VOICE_LANG_LABELS = {"AF": "Afar", "FR": "Français", "AR": "Arabe", "SO": "Somali", "EN": "Anglais"}
+DEFAULT_VOICE_LANGS = (("AF", "Afar"), ("FR", "Français"), ("AR", "Arabe"), ("SO", "Somali"), ("EN", "Anglais"))
 
 # Courrier papier arrivé : étapes de traitement (progression)
 MAIL_STAGES = ("RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE")

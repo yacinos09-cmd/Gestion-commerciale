@@ -14,6 +14,7 @@ from .routes_admin import router as admin_router
 from .routes_business import router as business_router
 from .routes_mail import router as mail_router
 from .routes_prospection import router as prospection_router
+from .routes_reference import router as reference_router
 from .security import user_from_token
 
 
@@ -33,6 +34,7 @@ app.include_router(admin_router)
 app.include_router(business_router)
 app.include_router(prospection_router)
 app.include_router(mail_router)
+app.include_router(reference_router)
 
 
 @app.exception_handler(ValueError)
