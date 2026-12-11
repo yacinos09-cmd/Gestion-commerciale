@@ -15,13 +15,13 @@ from . import config, logic
 from .db import get_db, one, rows
 from .realtime import hub
 from .schemas import MailIn, MailStageIn
-from .security import ADMIN, ANY_ROLE, PRODUCTION, audit
+from .security import ADMIN, ANY_ROLE, CAN_COURRIER, audit
 
 router = APIRouter(prefix="/api/mails")
 
 MAIL_SELECT = """
 SELECT m.*, cl.name AS client_name, u.full_name AS assignee_name, u.username AS assignee_username,
-       u.color AS assignee_color, ca.name AS campaign_name, sp.title AS spot_title, sp.media AS spot_media,
+       u.color AS assignee_color, ca.name AS campaign_name, pr.title AS production_title, pr.media AS production_media,
        cb.full_name AS created_by_name,
        (SELECT COUNT(*) FROM mail_files f WHERE f.mail_id = m.id) AS files_count
 FROM mails m
@@ -29,7 +29,7 @@ LEFT JOIN clients cl ON cl.id = m.client_id
 LEFT JOIN users u ON u.id = m.assignee_id
 LEFT JOIN users cb ON cb.id = m.created_by
 LEFT JOIN campaigns ca ON ca.id = m.campaign_id
-LEFT JOIN spots sp ON sp.id = m.spot_id
+LEFT JOIN productions pr ON pr.id = m.production_id
 """
 
 MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
@@ -113,17 +113,19 @@ def _write_text(conn: sqlite3.Connection, m: dict[str, Any]) -> None:
 
 
 def _validate_links(conn: sqlite3.Connection, data: MailIn) -> None:
-    """Contrôle et complète client / campagne / spot pour qu'ils soient cohérents."""
+    """Contrôle et complète client / campagne / production pour qu'ils soient cohérents."""
     if data.client_id and not one(conn, "SELECT id FROM clients WHERE id = ?", (data.client_id,)):
         raise HTTPException(422, "Client inexistant")
-    if data.spot_id:
-        sp = one(conn, "SELECT s.campaign_id, c.client_id FROM spots s JOIN campaigns c ON c.id = s.campaign_id"
-                       " WHERE s.id = ?", (data.spot_id,))
-        if not sp:
-            raise HTTPException(422, "Spot inexistant")
-        if data.campaign_id and data.campaign_id != sp["campaign_id"]:
-            raise HTTPException(422, "Ce spot n'appartient pas à la campagne choisie")
-        data.campaign_id = sp["campaign_id"]
+    if data.production_id:
+        pr = one(conn, "SELECT campaign_id, client_id FROM productions WHERE id = ?", (data.production_id,))
+        if not pr:
+            raise HTTPException(422, "Production inexistante")
+        if data.campaign_id and pr["campaign_id"] and data.campaign_id != pr["campaign_id"]:
+            raise HTTPException(422, "Cette production n'appartient pas à la campagne choisie")
+        if data.client_id and data.client_id != pr["client_id"]:
+            raise HTTPException(422, "Cette production appartient à un autre client")
+        data.campaign_id = data.campaign_id or pr["campaign_id"]
+        data.client_id = pr["client_id"]
     if data.campaign_id:
         ca = one(conn, "SELECT client_id FROM campaigns WHERE id = ?", (data.campaign_id,))
         if not ca:
@@ -158,11 +160,11 @@ def _done(conn: sqlite3.Connection, user: dict, action: str, m: dict[str, Any], 
 @router.get("")
 def list_mails(q: str = "", start: Optional[date] = None, end: Optional[date] = None,
                client_id: Optional[int] = None, assignee_id: Optional[int] = None, stage: Optional[str] = None,
-               campaign_id: Optional[int] = None, spot_id: Optional[int] = None, status: str = "",
+               campaign_id: Optional[int] = None, production_id: Optional[int] = None, status: str = "",
                archived: str = "false", limit: int = 300, user: dict = Depends(ANY_ROLE),
                conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     """Recherche : texte libre (référence, expéditeur, objet, description, notes, texte, client), dates, client,
-    personne en charge, étape, campagne, spot. status = « ouverts » | « mes » | « retard ».
+    personne en charge, étape, campagne, production. status = « ouverts » | « mes » | « retard ».
     archived = « false » (courrier en cours), « true » (archives) ou « all » (tout l'historique)."""
     sql = MAIL_SELECT + " WHERE 1 = 1"
     params: list[Any] = []
@@ -180,7 +182,7 @@ def list_mails(q: str = "", start: Optional[date] = None, end: Optional[date] = 
             sql += f" AND {col} ?"
             params.append(val.isoformat())
     for col, val in (("m.client_id", client_id), ("m.assignee_id", assignee_id),
-                     ("m.campaign_id", campaign_id), ("m.spot_id", spot_id)):
+                     ("m.campaign_id", campaign_id), ("m.production_id", production_id)):
         if val:
             sql += f" AND {col} = ?"
             params.append(val)
@@ -290,7 +292,7 @@ def raw_file(path: str, download: bool = False, user: dict = Depends(ANY_ROLE)) 
 
 
 @router.post("/archive-treated")
-def archive_treated(before: Optional[date] = None, user: dict = Depends(PRODUCTION),
+def archive_treated(before: Optional[date] = None, user: dict = Depends(CAN_COURRIER),
                     conn: sqlite3.Connection = Depends(get_db)) -> dict[str, int]:
     """Classe aux archives tous les courriers « traités » (reçus avant une date, si précisée)."""
     sql = "SELECT id FROM mails WHERE archived = 0 AND stage = 'TRAITE'"
@@ -335,7 +337,7 @@ def get_mail(mail_id: int, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connection
 # ------------------------------------------------------------------ écriture
 
 @router.post("", status_code=201)
-def create_mail(data: MailIn, user: dict = Depends(PRODUCTION), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+def create_mail(data: MailIn, user: dict = Depends(CAN_COURRIER), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     _validate_links(conn, data)
     received = data.received_date.isoformat()
     stage = "ATTRIBUE" if data.assignee_id else "RECU"
@@ -344,11 +346,11 @@ def create_mail(data: MailIn, user: dict = Depends(PRODUCTION), conn: sqlite3.Co
         try:
             cur = conn.execute(
                 "INSERT INTO mails(reference, received_date, sender, client_id, subject, description, notes, source_type,"
-                " text_content, priority, stage, assignee_id, due_date, campaign_id, spot_id, folder, created_by)"
+                " text_content, priority, stage, assignee_id, due_date, campaign_id, production_id, folder, created_by)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ref, received, data.sender.strip(), data.client_id, data.subject.strip(), data.description, data.notes,
                  data.source_type, data.text_content if data.source_type == "TEXTE" else "", data.priority, stage,
-                 data.assignee_id, data.due_date.isoformat() if data.due_date else None, data.campaign_id, data.spot_id,
+                 data.assignee_id, data.due_date.isoformat() if data.due_date else None, data.campaign_id, data.production_id,
                  _folder_for(received, ref), user["id"]))
             break
         except sqlite3.IntegrityError:
@@ -369,7 +371,7 @@ def create_mail(data: MailIn, user: dict = Depends(PRODUCTION), conn: sqlite3.Co
 
 
 @router.put("/{mail_id}")
-def update_mail(mail_id: int, data: MailIn, user: dict = Depends(PRODUCTION),
+def update_mail(mail_id: int, data: MailIn, user: dict = Depends(CAN_COURRIER),
                 conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     old = _get(conn, mail_id)
     _validate_links(conn, data)
@@ -390,11 +392,11 @@ def update_mail(mail_id: int, data: MailIn, user: dict = Depends(PRODUCTION),
         stage = "ATTRIBUE"
     conn.execute(
         "UPDATE mails SET received_date=?, sender=?, client_id=?, subject=?, description=?, notes=?, source_type=?,"
-        " text_content=?, priority=?, stage=?, assignee_id=?, due_date=?, campaign_id=?, spot_id=?, folder=?,"
+        " text_content=?, priority=?, stage=?, assignee_id=?, due_date=?, campaign_id=?, production_id=?, folder=?,"
         " updated_at=datetime('now','localtime') WHERE id=?",
         (received, data.sender.strip(), data.client_id, data.subject.strip(), data.description, data.notes,
          data.source_type, data.text_content if data.source_type == "TEXTE" else "", data.priority, stage,
-         data.assignee_id, data.due_date.isoformat() if data.due_date else None, data.campaign_id, data.spot_id,
+         data.assignee_id, data.due_date.isoformat() if data.due_date else None, data.campaign_id, data.production_id,
          folder, mail_id))
     if assigned:
         a = one(conn, "SELECT full_name, username FROM users WHERE id = ?", (data.assignee_id,)) or {}
@@ -407,7 +409,7 @@ def update_mail(mail_id: int, data: MailIn, user: dict = Depends(PRODUCTION),
 
 
 @router.post("/{mail_id}/stage")
-def set_stage(mail_id: int, data: MailStageIn, user: dict = Depends(PRODUCTION),
+def set_stage(mail_id: int, data: MailStageIn, user: dict = Depends(CAN_COURRIER),
               conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     m = _get(conn, mail_id)
     if m["stage"] != data.stage or data.comment.strip():
@@ -423,7 +425,7 @@ def _safe_name(name: str) -> str:
 
 
 @router.post("/{mail_id}/files")
-async def upload_files(mail_id: int, files: list[UploadFile] = File(...), user: dict = Depends(PRODUCTION),
+async def upload_files(mail_id: int, files: list[UploadFile] = File(...), user: dict = Depends(CAN_COURRIER),
                        conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     """Pages scannées (photos du téléphone) ou PDF, rangées dans courrier/AAAA/MM/JJ/REFERENCE/."""
     m = _get(conn, mail_id)
@@ -460,7 +462,7 @@ async def upload_files(mail_id: int, files: list[UploadFile] = File(...), user: 
 
 
 @router.delete("/{mail_id}/files/{file_id}")
-def delete_file(mail_id: int, file_id: int, user: dict = Depends(PRODUCTION),
+def delete_file(mail_id: int, file_id: int, user: dict = Depends(CAN_COURRIER),
                 conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     m = _get(conn, mail_id)
     if user["role"] != "admin" and m["created_by"] != user["id"]:
@@ -487,7 +489,7 @@ def _set_archived(conn: sqlite3.Connection, mail_id: int, archived: bool, user: 
 
 
 @router.post("/{mail_id}/archive")
-def archive_mail(mail_id: int, archived: bool = True, user: dict = Depends(PRODUCTION),
+def archive_mail(mail_id: int, archived: bool = True, user: dict = Depends(CAN_COURRIER),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
     """Archive / désarchive. Un courrier non traité ne peut être archivé que par un administrateur."""
     m = _get(conn, mail_id)
