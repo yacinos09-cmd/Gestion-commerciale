@@ -39,6 +39,7 @@
 users ──< sessions
 users ──< audit_log
 clients ──< campaigns ──< productions (campagne facultative)
+clients ──< annual_contracts ──> annual_contracts (renewed_by_id : contrat qui le renouvelle)
 clients ──< productions ──< production_history
 productions ──< placements >── slots      (programmation à l'antenne)
 productions ──< production_voiceovers   (une ligne par langue)
@@ -60,6 +61,7 @@ settings (clé/valeur)
 | `sessions` | token_hash (PK), user_id → users, created_at, expires_at |
 | `clients` | id, name, contact_name, email, phone, sector, address, notes, archived |
 | `campaigns` | id, client_id → clients, name, description, start_date, end_date, budget, archived |
+| `annual_contracts` | id, client_id → clients, reference, title, start_date, end_date, amount, notice_days (préavis d'alerte, 60 j par défaut), notes, renewed_by_id → annual_contracts, archived |
 | `productions` | id, client_id → clients, campaign_id → campaigns, title, media (code d'un support), format, duration_sec, reference, responsible, deadline, stage (`BRIEF` → `TOURNAGE` → `MONTAGE` → `VALIDATION` → `PRET`), brief, deliverables, notes, **diffusion** : start_date, end_date, active_days (7 caractères, lundi→dimanche, ex. `1111100`), diffusion_notes, **répétition** : recur_kind (`''` tous les jours, `MENSUEL`, `EVENEMENT`), recur_from / recur_to (jours du mois), recur_event_id → annual_events ; archived |
 | `production_history` | id, production_id, user_id, from_stage, to_stage, comment, created_at |
 | `slots` (créneaux / écrans) | id, media (code support), category (code de position : `AVANT_JT`, `APRES_JT`, `PROGRAMME`, `RADIO`…), name, start_time, end_time, capacity_sec, active, sort_order |
@@ -83,6 +85,7 @@ settings (clé/valeur)
 - *Statut de diffusion d'une production* (calculé) : `NON_PROGRAMMEE` sans période ; `TERMINEE` si la date de fin est passée ; `EN_PRODUCTION` si programmée mais pas à l'étape « Prêt antenne » ; `PROGRAMMEE` si prête et pas encore commencée ; `A_L_ANTENNE` sinon. « Prêt antenne » = bon à diffuser.
 - *Événements annuels* : les fêtes hégiriennes sont calculées avec le calendrier hégirien arithmétique (cycle de 30 ans) ; une correction par année (`event_overrides`) remplace la date calculée. Une notification apparaît quand l'événement entre dans son préavis (`notice_days`, ex. 30 ou 60 jours) ou est en cours.
 - *Diffusion répétée* : un jour est diffusé s'il est dans la période, que son jour de la semaine est coché et, selon la répétition, qu'il tombe entre recur_from et recur_to du mois (31 = dernier jour ; « du 25 au 5 » chevauche deux mois) ou pendant une occurrence de l'événement lié (dates corrigées comprises). Entre deux passages, la production est « en pause » et figure dans les prochaines entrées à l'antenne. Modifier ou corriger un événement fige d'abord l'historique ; un événement utilisé par une diffusion en cours ne peut pas être supprimé.
+- *Contrats annuels* (calculé) : `A_VENIR`, `EN_COURS`, `A_RENOUVELER` (fin dans moins de `notice_days` jours), `EXPIRE`, `RENOUVELE`. Le tableau de bord affiche les contrats à renouveler et ceux expirés depuis moins de 30 jours sans renouvellement, avec les jours restants et le contact du client ; « Renouveler » crée le contrat suivant (du lendemain de la fin, pour un an) et arrête l'alerte.
 - *Listes de référence* : un élément utilisé ne peut pas être supprimé (on le désactive) ; renommer un format met à jour les productions ; le code d'un support ne change jamais.
 - *Alerte de sortie d'antenne* : `expire`, `aujourd'hui`, `≤ 3 j`, `≤ 7 j`, `ok` selon `end_date − aujourd'hui`.
 - *Retard de production* : échéance dépassée et étape ≠ `PRET`, ou échéance ≤ 3 jours.
@@ -119,7 +122,8 @@ Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (i
 4. **V1.3 (livrée)** — archives du courrier consultables (liste, recherche, explorateur du dossier courrier), historique figé du planning de diffusion, historique complet du planning de prospection.
 5. **V1.4 (livrée)** — fusion spot / production (la production porte sa programmation à l'antenne), événements annuels (dates fixes et calendrier hégirien, corrections, notifications 1 à 2 mois avant), fonctions et droits par personne modifiables par l'administrateur, listes de référence (supports, positions d'écran, formats, langues, intitulés de poste). Les bases existantes sont converties automatiquement au premier démarrage (chaque spot rejoint sa production ou en devient une).
 6. **V1.5 (livrée)** — vidéos qui reviennent : diffusion certains jours de chaque mois ou pendant un événement annuel ; événements à venir présentés en cartes en bas du tableau de bord.
-7. **V1.6** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-8. **V1.7** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-9. **V1.8** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-10. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+7. **V1.6 (livrée)** — contrats annuels des clients avec alerte de renouvellement sur le tableau de bord.
+8. **V1.7** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+9. **V1.8** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+10. **V1.9** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+11. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
