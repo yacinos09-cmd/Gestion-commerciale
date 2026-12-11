@@ -11,7 +11,7 @@ from . import config, logic
 from .db import get_db, one, rows
 from .realtime import hub
 from .schemas import VisitIn, VisitReportIn
-from .security import ANY_ROLE, COMMERCIAL, audit
+from .security import ANY_ROLE, CAN_PROSPECTION, audit, has_perm
 
 router = APIRouter(prefix="/api/prospection")
 
@@ -71,8 +71,8 @@ def _done(conn: sqlite3.Connection, user: dict, action: str, visit_id: int, deta
 def _resolve_commercial(conn: sqlite3.Connection, data: VisitIn, user: dict) -> int:
     if user["role"] != "admin" or not data.user_id:
         return user["id"]
-    u = one(conn, "SELECT id, role, active FROM users WHERE id = ?", (data.user_id,))
-    if not u or not u["active"] or u["role"] not in ("admin", "commercial"):
+    u = one(conn, "SELECT id, role, active, permissions FROM users WHERE id = ?", (data.user_id,))
+    if not u or not u["active"] or not has_perm(u, "prospection"):
         raise HTTPException(422, "Commercial inconnu ou inactif")
     return u["id"]
 
@@ -86,11 +86,18 @@ def _check_client(conn: sqlite3.Connection, client_id: Optional[int]) -> None:
 def commercials(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)) -> list[dict[str, Any]]:
     """Commerciaux (et administrateurs) avec leur couleur, pour la légende du planning."""
     # Les anciens commerciaux (désactivés) restent listés s'ils ont des rendez-vous : leur historique reste consultable.
-    return rows(conn.execute(
-        "SELECT id, username, full_name, role, color, active FROM users"
-        " WHERE (active = 1 AND role IN ('commercial','admin'))"
-        "    OR id IN (SELECT DISTINCT user_id FROM prospect_visits)"
-        " ORDER BY active DESC, role = 'admin', full_name COLLATE NOCASE"))
+    # Sont listées les personnes qui ont le droit « prospection » (coché par l'administrateur).
+    items = rows(conn.execute(
+        "SELECT u.id, u.username, u.full_name, u.role, u.color, u.active, u.permissions, j.name AS job_title"
+        " FROM users u LEFT JOIN ref_items j ON j.id = u.job_title_id"
+        " ORDER BY u.active DESC, u.role = 'admin', u.full_name COLLATE NOCASE"))
+    with_visits = {r[0] for r in conn.execute("SELECT DISTINCT user_id FROM prospect_visits")}
+    out = []
+    for u in items:
+        if (u["active"] and has_perm(u, "prospection")) or u["id"] in with_visits:
+            u.pop("permissions", None)
+            out.append(u)
+    return out
 
 
 @router.get("/visits")
@@ -147,7 +154,7 @@ def get_visit(visit_id: int, _: dict = Depends(ANY_ROLE), conn: sqlite3.Connecti
 
 
 @router.post("/visits", status_code=201)
-def create_visit(data: VisitIn, user: dict = Depends(COMMERCIAL), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+def create_visit(data: VisitIn, user: dict = Depends(CAN_PROSPECTION), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     _check_client(conn, data.client_id)
     owner = _resolve_commercial(conn, data, user)
     status = "PREVUE" if data.status == "REALISEE" else data.status  # « réalisée » se fait via le compte rendu
@@ -165,7 +172,7 @@ def create_visit(data: VisitIn, user: dict = Depends(COMMERCIAL), conn: sqlite3.
 
 
 @router.put("/visits/{visit_id}")
-def update_visit(visit_id: int, data: VisitIn, user: dict = Depends(COMMERCIAL),
+def update_visit(visit_id: int, data: VisitIn, user: dict = Depends(CAN_PROSPECTION),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     v = _get(conn, visit_id)
     _check_owner(v, user)
@@ -206,7 +213,7 @@ def update_visit(visit_id: int, data: VisitIn, user: dict = Depends(COMMERCIAL),
 
 
 @router.post("/visits/{visit_id}/report")
-def report_visit(visit_id: int, data: VisitReportIn, user: dict = Depends(COMMERCIAL),
+def report_visit(visit_id: int, data: VisitReportIn, user: dict = Depends(CAN_PROSPECTION),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     v = _get(conn, visit_id)
     _check_owner(v, user)
@@ -227,7 +234,7 @@ def report_visit(visit_id: int, data: VisitReportIn, user: dict = Depends(COMMER
 
 
 @router.post("/visits/{visit_id}/create-client")
-def visit_to_client(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+def visit_to_client(visit_id: int, user: dict = Depends(CAN_PROSPECTION), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     """Transforme le prospect en fiche client (et rattache le rendez-vous)."""
     v = _get(conn, visit_id)
     _check_owner(v, user)
@@ -247,7 +254,7 @@ def visit_to_client(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlit
 
 
 @router.delete("/visits/{visit_id}")
-def delete_visit(visit_id: int, user: dict = Depends(COMMERCIAL), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
+def delete_visit(visit_id: int, user: dict = Depends(CAN_PROSPECTION), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
     v = _get(conn, visit_id)
     _check_owner(v, user)
     # Le planning garde l'historique : un rendez-vous passé ou avec compte rendu ne se supprime pas, on l'annule.
