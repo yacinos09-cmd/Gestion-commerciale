@@ -113,6 +113,9 @@ def production_issues(p: dict[str, Any], placements: list[dict[str, Any]], ref: 
         issues.append({"level": "error", "msg": "Période invalide : la date de fin précède la date de début"})
     if "1" not in (p.get("active_days") or ""):
         issues.append({"level": "error", "msg": "Aucun jour de diffusion actif"})
+    elif p.get("recur") and not p["recur"]["days"]:
+        issues.append({"level": "error", "msg": f"Aucun jour de diffusion : « {p['recur']['label']} » ne tombe jamais"
+                                                " dans la période (vérifiez les dates et les jours de la semaine)"})
     if status == "EN_PRODUCTION" and placements:
         lvl = "error" if start and start <= ref else "warning"
         issues.append({"level": lvl, "msg": "Programmée à l'antenne mais pas encore prête (étape : "
@@ -130,12 +133,87 @@ def production_issues(p: dict[str, Any], placements: list[dict[str, Any]], ref: 
     return issues
 
 
+# ---------------------------------------------------------------- Diffusion répétée (v1.5)
+#
+# Une production peut ne passer que certains jours de sa période :
+#  - MENSUEL   : chaque mois, du jour recur_from au jour recur_to (ex. du 15 au 20 ; du 25 au 5 = à cheval sur 2 mois) ;
+#  - EVENEMENT : seulement pendant les occurrences d'un événement annuel (Ramadan, fête nationale…).
+# Les jours de la semaine cochés s'appliquent en plus.
+
+def event_windows(conn: sqlite3.Connection, event_ids: set[int], start: date, end: date
+                  ) -> dict[int, list[tuple[date, date]]]:
+    out: dict[int, list[tuple[date, date]]] = defaultdict(list)
+    if not event_ids:
+        return out
+    for o in events.occurrences(conn, start, end, include_inactive=True):
+        if o["event_id"] in event_ids:
+            out[o["event_id"]].append((date.fromisoformat(o["start"]), date.fromisoformat(o["end"])))
+    return out
+
+
+def _in_month_window(d: date, first: int, last: int) -> bool:
+    nxt = date(d.year + (d.month == 12), d.month % 12 + 1, 1)
+    month_len = (nxt - timedelta(days=1)).day
+    f, t = min(first, month_len), min(last, month_len)
+    return f <= d.day <= t if first <= last else (d.day >= f or d.day <= t)
+
+
+def airs_on(p: dict[str, Any], d: date, windows: dict[int, list[tuple[date, date]]] | None = None) -> bool:
+    """La production passe-t-elle à l'antenne ce jour-là (période, jours de la semaine, répétition) ?"""
+    start, end = parse_date(p.get("start_date")), parse_date(p.get("end_date"))
+    if not start or not end or not (start <= d <= end):
+        return False
+    if (p.get("active_days") or "1111111").ljust(7, "0")[d.weekday()] != "1":
+        return False
+    kind = p.get("recur_kind") or ""
+    if kind == "MENSUEL" and p.get("recur_from") and p.get("recur_to"):
+        return _in_month_window(d, p["recur_from"], p["recur_to"])
+    if kind == "EVENEMENT":
+        return any(a <= d <= b for a, b in (windows or {}).get(p.get("recur_event_id") or 0, []))
+    return True
+
+
+def recur_label(p: dict[str, Any], event_names: dict[int, str]) -> str:
+    kind = p.get("recur_kind") or ""
+    if kind == "MENSUEL" and p.get("recur_from") and p.get("recur_to"):
+        a, b = p["recur_from"], p["recur_to"]
+        return f"Chaque mois, le {a}" if a == b else f"Chaque mois, du {a} au {b}"
+    if kind == "EVENEMENT":
+        return f"Pendant « {event_names.get(p.get('recur_event_id') or 0, 'événement supprimé')} »"
+    return ""
+
+
+def _recur_info(conn: sqlite3.Connection, items: list[dict[str, Any]], ref: date) -> None:
+    rec = [p for p in items if p.get("recur_kind") and p.get("start_date") and p.get("end_date")]
+    for p in items:
+        p["recur"] = None
+    if not rec:
+        return
+    names = {r[0]: r[1] for r in conn.execute("SELECT id, name FROM annual_events")}
+    lo = max(min(parse_date(p["start_date"]) for p in rec), ref - timedelta(days=800))
+    hi = min(max(parse_date(p["end_date"]) for p in rec), ref + timedelta(days=1500))
+    wins = event_windows(conn, {p["recur_event_id"] for p in rec if p.get("recur_event_id")}, lo, max(lo, hi))
+    for p in rec:
+        start, end = parse_date(p["start_date"]), parse_date(p["end_date"])
+        a, b = max(start, lo), min(end, hi)
+        total, nxt, d = 0, None, a
+        while d <= b:
+            if airs_on(p, d, wins):
+                total += 1
+                if nxt is None and d >= ref:
+                    nxt = d
+            d += timedelta(days=1)
+        p["recur"] = {"kind": p["recur_kind"], "label": recur_label(p, names), "days": total,
+                      "today": airs_on(p, ref, wins), "next": nxt.isoformat() if nxt else None}
+
+
 def enrich_productions(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     warn, crit, days = thresholds(conn)
     ids = [p["id"] for p in items]
     pls = placements_for(conn, ids)
     vos = voiceovers_for(conn, ids)
     ref = today()
+    _recur_info(conn, items, ref)
     for p in items:
         p["alert"] = production_alert(p, days, ref)
         p["stage_label"] = config.STAGE_LABELS.get(p["stage"], p["stage"])
@@ -253,14 +331,15 @@ def _prod_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[di
     prods = enrich_productions(conn, rows(conn.execute(sql, params)))
     slot_ids = {s["id"] for s in slots}
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    wins = event_windows(conn, {p["recur_event_id"] for p in prods if p.get("recur_kind") == "EVENEMENT"
+                                and p.get("recur_event_id")}, start, end)
     cells: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
     for pr in prods:
         p_start, p_end = parse_date(pr["start_date"]), parse_date(pr["end_date"])
         if not p_start or not p_end:
             continue
-        mask = (pr["active_days"] or "1111111").ljust(7, "0")
         for d in days:
-            if not (p_start <= d <= p_end) or mask[d.weekday()] != "1":
+            if not airs_on(pr, d, wins):
                 continue
             st = diffusion_status(pr, d) if d < today() else pr["diffusion_status"]
             for pl in pr["placements"]:
@@ -272,6 +351,7 @@ def _prod_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[di
                     "campaign_name": pr["campaign_name"] or "", "duration_sec": pr["duration_sec"],
                     "passages": pl["passages_per_day"], "status": st, "stage": pr["stage"],
                     "has_error": any(i["level"] == "error" for i in pr["issues"]),
+                    "recur": bool(pr.get("recur_kind")),
                 })
     return prods, cells
 

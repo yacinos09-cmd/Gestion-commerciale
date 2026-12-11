@@ -9,7 +9,7 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -255,6 +255,10 @@ TABLE_DDL = {
     end_date TEXT,
     active_days TEXT NOT NULL DEFAULT '1111111',
     diffusion_notes TEXT NOT NULL DEFAULT '',
+    recur_kind TEXT NOT NULL DEFAULT '',
+    recur_from INTEGER,
+    recur_to INTEGER,
+    recur_event_id INTEGER,
     archived INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
@@ -482,6 +486,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.commit()
     if "spots" in tables:
         _migrate_spots_into_productions(conn)
+    if "productions" in tables:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(productions)")}
+        if "recur_kind" not in cols:  # v1.5 : diffusion répétée chaque mois ou pendant un événement annuel
+            conn.execute("ALTER TABLE productions ADD COLUMN recur_kind TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE productions ADD COLUMN recur_from INTEGER")
+            conn.execute("ALTER TABLE productions ADD COLUMN recur_to INTEGER")
+            conn.execute("ALTER TABLE productions ADD COLUMN recur_event_id INTEGER")
+            conn.commit()
 
 
 def _rebuild(conn: sqlite3.Connection, table: str, copy_cols: list[str]) -> None:
