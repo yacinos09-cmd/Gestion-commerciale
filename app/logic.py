@@ -1,4 +1,4 @@
-"""Règles métier : statuts effectifs, alertes, planning et contrôles de cohérence."""
+"""Règles métier : statut de diffusion, alertes, planning et contrôles de cohérence."""
 from __future__ import annotations
 
 import sqlite3
@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from . import config
+from . import events
 from .db import get_setting, rows
 
 
@@ -23,19 +24,24 @@ def parse_date(value: str | None) -> date | None:
         return None
 
 
-# ---------------------------------------------------------------- Spots
+# ---------------------------------------------------------------- Productions & diffusion
+#
+# Depuis la v1.4, « spot » et « production » ne font qu'un : la fiche de production garde toutes ses
+# propriétés (étapes, voix off, format, support…) et porte aussi sa programmation à l'antenne
+# (période, jours, écrans). Elle est « bon à diffuser » quand son étape est « Prêt antenne ».
 
-def effective_spot_status(spot: dict[str, Any], ref: date | None = None) -> str:
+def diffusion_status(p: dict[str, Any], ref: date | None = None) -> str:
     ref = ref or today()
-    start, end = parse_date(spot.get("start_date")), parse_date(spot.get("end_date"))
-    status = spot.get("status", "EN_PRODUCTION")
-    if status == "TERMINE" or (end and end < ref):
-        return "TERMINE"
-    if status in ("VALIDE", "EN_COURS") and start and end and start <= ref <= end:
-        return "EN_COURS"
-    if status == "EN_COURS" and start and start > ref:
-        return "VALIDE"
-    return status
+    start, end = parse_date(p.get("start_date")), parse_date(p.get("end_date"))
+    if not start or not end:
+        return "NON_PROGRAMMEE"
+    if end < ref:
+        return "TERMINEE"
+    if p.get("stage") != "PRET":
+        return "EN_PRODUCTION"
+    if start > ref:
+        return "PROGRAMMEE"
+    return "A_L_ANTENNE"
 
 
 def expiry_info(end_date: str | None, warn: int = 7, crit: int = 3, ref: date | None = None) -> dict[str, Any]:
@@ -45,13 +51,13 @@ def expiry_info(end_date: str | None, warn: int = 7, crit: int = 3, ref: date | 
         return {"days_left": None, "level": "none", "label": "—"}
     d = (end - ref).days
     if d < 0:
-        return {"days_left": d, "level": "expired", "label": f"Expiré depuis {-d} j"}
+        return {"days_left": d, "level": "expired", "label": f"Terminée depuis {-d} j"}
     if d == 0:
         return {"days_left": 0, "level": "today", "label": "Sort aujourd'hui"}
     if d <= crit:
-        return {"days_left": d, "level": "critical", "label": f"Expire dans {d} j"}
+        return {"days_left": d, "level": "critical", "label": f"Sortie d'antenne dans {d} j"}
     if d <= warn:
-        return {"days_left": d, "level": "warning", "label": f"Expire dans {d} j"}
+        return {"days_left": d, "level": "warning", "label": f"Sortie d'antenne dans {d} j"}
     return {"days_left": d, "level": "ok", "label": f"{d} j restants"}
 
 
@@ -65,72 +71,83 @@ def thresholds(conn: sqlite3.Connection) -> tuple[int, int, int]:
     return _int("alert_days_warning", 7), _int("alert_days_critical", 3), _int("production_alert_days", 3)
 
 
-SPOT_SELECT = """
-SELECT s.*, c.name AS campaign_name, c.client_id, cl.name AS client_name,
+# Ordre des écrans : par support (ordre de la liste de référence), puis ordre de l'écran
+SLOT_ORDER = ("COALESCE((SELECT r.sort_order FROM ref_items r WHERE r.kind = 'supports' AND r.code = slots.media), 999),"
+              " slots.sort_order, slots.start_time")
+
+PRODUCTION_SELECT = """
+SELECT p.*, cl.name AS client_name, c.name AS campaign_name,
        c.start_date AS campaign_start, c.end_date AS campaign_end,
-       p.stage AS production_stage, p.title AS production_title
-FROM spots s
-JOIN campaigns c ON c.id = s.campaign_id
-JOIN clients cl ON cl.id = c.client_id
-LEFT JOIN productions p ON p.id = s.production_id
+       COALESCE(su.name, p.media) AS media_label, COALESCE(su.color, '') AS media_color
+FROM productions p
+JOIN clients cl ON cl.id = p.client_id
+LEFT JOIN campaigns c ON c.id = p.campaign_id
+LEFT JOIN ref_items su ON su.kind = 'supports' AND su.code = p.media
 """
 
 
-def placements_for(conn: sqlite3.Connection, spot_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+def placements_for(conn: sqlite3.Connection, prod_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     out: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    if not spot_ids:
+    if not prod_ids:
         return out
-    q = ",".join("?" * len(spot_ids))
+    q = ",".join("?" * len(prod_ids))
     for r in conn.execute(
         f"SELECT pl.*, sl.name AS slot_name, sl.media AS slot_media, sl.category AS slot_category,"
         f" sl.start_time, sl.end_time FROM placements pl JOIN slots sl ON sl.id = pl.slot_id"
-        f" WHERE pl.spot_id IN ({q}) ORDER BY sl.sort_order",
-        spot_ids,
+        f" WHERE pl.production_id IN ({q}) ORDER BY sl.sort_order",
+        prod_ids,
     ):
-        out[r["spot_id"]].append(dict(r))
+        out[r["production_id"]].append(dict(r))
     return out
 
 
-def spot_issues(spot: dict[str, Any], placements: list[dict[str, Any]], ref: date | None = None) -> list[dict[str, str]]:
+def production_issues(p: dict[str, Any], placements: list[dict[str, Any]], ref: date | None = None
+                      ) -> list[dict[str, str]]:
     ref = ref or today()
     issues: list[dict[str, str]] = []
-    start, end = parse_date(spot.get("start_date")), parse_date(spot.get("end_date"))
-    eff = effective_spot_status(spot, ref)
+    start, end = parse_date(p.get("start_date")), parse_date(p.get("end_date"))
+    status = diffusion_status(p, ref)
+    if status in ("NON_PROGRAMMEE", "TERMINEE"):
+        return issues
     if start and end and end < start:
         issues.append({"level": "error", "msg": "Période invalide : la date de fin précède la date de début"})
-    if "1" not in (spot.get("active_days") or ""):
+    if "1" not in (p.get("active_days") or ""):
         issues.append({"level": "error", "msg": "Aucun jour de diffusion actif"})
-    if placements and spot.get("status") == "EN_PRODUCTION" and eff != "TERMINE":
+    if status == "EN_PRODUCTION" and placements:
         lvl = "error" if start and start <= ref else "warning"
-        issues.append({"level": lvl, "msg": "Spot programmé à l'antenne mais pas encore validé / bon à diffuser"})
-    if spot.get("production_id") and spot.get("production_stage") and spot["production_stage"] != "PRET" \
-            and spot.get("status") in ("VALIDE", "EN_COURS") and eff != "TERMINE":
-        issues.append({"level": "error",
-                       "msg": f"Production liée non prête à antenne (étape : "
-                              f"{config.STAGE_LABELS.get(spot['production_stage'], spot['production_stage'])})"})
+        issues.append({"level": lvl, "msg": "Programmée à l'antenne mais pas encore prête (étape : "
+                                            f"{config.STAGE_LABELS.get(p.get('stage', ''), p.get('stage'))})"})
     for pl in placements:
-        if pl.get("slot_media") and pl["slot_media"] != spot.get("media"):
+        if pl.get("slot_media") and pl["slot_media"] != p.get("media"):
             issues.append({"level": "error",
-                           "msg": f"Créneau « {pl['slot_name']} » ({pl['slot_media']}) incompatible avec un spot {spot.get('media')}"})
-    cs, ce = parse_date(spot.get("campaign_start")), parse_date(spot.get("campaign_end"))
+                           "msg": f"Écran « {pl['slot_name']} » ({pl['slot_media']}) incompatible avec le support "
+                                  f"{p.get('media_label') or p.get('media')}"})
+    cs, ce = parse_date(p.get("campaign_start")), parse_date(p.get("campaign_end"))
     if (cs and start and start < cs) or (ce and end and end > ce):
-        issues.append({"level": "warning", "msg": "Dates du spot hors de la période de la campagne"})
-    if not placements and eff in ("VALIDE", "EN_COURS"):
-        issues.append({"level": "warning", "msg": "Aucun créneau de diffusion programmé"})
+        issues.append({"level": "warning", "msg": "Dates de diffusion hors de la période de la campagne"})
+    if not placements:
+        issues.append({"level": "warning", "msg": "Période de diffusion saisie mais aucun écran programmé"})
     return issues
 
 
-def enrich_spots(conn: sqlite3.Connection, spots: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    warn, crit, _ = thresholds(conn)
-    pls = placements_for(conn, [s["id"] for s in spots])
+def enrich_productions(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    warn, crit, days = thresholds(conn)
+    ids = [p["id"] for p in items]
+    pls = placements_for(conn, ids)
+    vos = voiceovers_for(conn, ids)
     ref = today()
-    for s in spots:
-        s["placements"] = pls.get(s["id"], [])
-        s["effective_status"] = effective_spot_status(s, ref)
-        s["expiry"] = expiry_info(s["end_date"], warn, crit, ref)
-        s["issues"] = spot_issues(s, s["placements"], ref)
-        s["passages_per_day"] = sum(p["passages_per_day"] for p in s["placements"])
-    return spots
+    for p in items:
+        p["alert"] = production_alert(p, days, ref)
+        p["stage_label"] = config.STAGE_LABELS.get(p["stage"], p["stage"])
+        p["voiceovers"] = vos.get(p["id"], [])
+        p["vo_missing"] = [v["label"] for v in p["voiceovers"] if v["required"] and not v["recorded"]]
+        p["placements"] = pls.get(p["id"], [])
+        p["diffusion_status"] = diffusion_status(p, ref)
+        p["diffusion_label"] = config.DIFFUSION_LABELS[p["diffusion_status"]]
+        p["expiry"] = expiry_info(p.get("end_date"), warn, crit, ref) if p.get("start_date") else expiry_info(None)
+        p["issues"] = production_issues(p, p["placements"], ref)
+        p["passages_per_day"] = sum(pl["passages_per_day"] for pl in p["placements"])
+    return items
 
 
 # ---------------------------------------------------------------- Productions
@@ -154,23 +171,32 @@ def production_alert(p: dict[str, Any], days: int = 3, ref: date | None = None) 
     return {"progress": progress, "level": "ok", "label": f"{d} j avant échéance", "days_left": d}
 
 
+def voice_langs(conn: sqlite3.Connection, active_only: bool = True) -> list[dict[str, Any]]:
+    return rows(conn.execute("SELECT code, name FROM ref_items WHERE kind = 'voice_langs'"
+                             + (" AND active = 1" if active_only else "") + " ORDER BY sort_order, name"))
+
+
 def voiceovers_for(conn: sqlite3.Connection, prod_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
-    """Voix off par production : toujours les 5 langues, dans l'ordre Afar, Français, Arabe, Somali, Anglais."""
+    """Voix off par production : toutes les langues actives de la liste (Afar, Français, Arabe, Somali,
+    Anglais… modifiable par l'administrateur), plus une langue désactivée si elle a déjà été cochée."""
     found: dict[tuple[int, str], dict[str, Any]] = {}
     if prod_ids:
         q = ",".join("?" * len(prod_ids))
         for r in conn.execute(f"SELECT * FROM production_voiceovers WHERE production_id IN ({q})", prod_ids):
             found[(r["production_id"], r["lang"])] = dict(r)
+    langs = voice_langs(conn, active_only=False)
+    active = {r["code"] for r in voice_langs(conn)}
     out: dict[int, list[dict[str, Any]]] = {}
     for pid in prod_ids:
-        out[pid] = [
-            {"lang": lang, "label": config.VOICE_LANG_LABELS[lang],
-             "required": bool(found.get((pid, lang), {}).get("required")),
-             "recorded": bool(found.get((pid, lang), {}).get("recorded")),
-             "recorded_at": found.get((pid, lang), {}).get("recorded_at"),
-             "recorded_by": found.get((pid, lang), {}).get("recorded_by", "")}
-            for lang in config.VOICE_LANGS
-        ]
+        lst = []
+        for lg in langs:
+            f = found.get((pid, lg["code"]), {})
+            if lg["code"] not in active and not (f.get("required") or f.get("recorded")):
+                continue
+            lst.append({"lang": lg["code"], "label": lg["name"], "required": bool(f.get("required")),
+                        "recorded": bool(f.get("recorded")), "recorded_at": f.get("recorded_at"),
+                        "recorded_by": f.get("recorded_by", "")})
+        out[pid] = lst
     return out
 
 
@@ -179,6 +205,8 @@ def save_voiceovers(conn: sqlite3.Connection, prod_id: int, items: list[Any], by
     current = {v["lang"]: v for v in voiceovers_for(conn, [prod_id])[prod_id]}
     changes: list[str] = []
     for it in items:
+        if it.lang not in current:
+            continue  # langue inconnue ou désactivée
         required = bool(it.required or it.recorded)
         recorded = bool(it.recorded)
         old = current[it.lang]
@@ -192,7 +220,7 @@ def save_voiceovers(conn: sqlite3.Connection, prod_id: int, items: list[Any], by
             " recorded=excluded.recorded, recorded_at=excluded.recorded_at, recorded_by=excluded.recorded_by",
             (prod_id, it.lang, int(required), int(recorded), recorded_at,
              (by if recorded and not old["recorded"] else old["recorded_by"]) if recorded else ""))
-        label = config.VOICE_LANG_LABELS[it.lang]
+        label = old["label"]
         if recorded and not old["recorded"]:
             changes.append(f"voix off {label} enregistrée")
         elif old["recorded"] and not recorded:
@@ -204,59 +232,58 @@ def save_voiceovers(conn: sqlite3.Connection, prod_id: int, items: list[Any], by
 
 # ---------------------------------------------------------------- Planning
 
-def _spot_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[dict[str, Any]], *,
+def _prod_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[dict[str, Any]], *,
                 media: str | None = None, client_id: int | None = None, include_archived: bool = False,
-                include_ended: bool = False, spot_id: int | None = None
+                production_id: int | None = None
                 ) -> tuple[list[dict[str, Any]], dict[tuple[str, int], list[dict[str, Any]]]]:
-    """Calcule, à partir des spots actuels, ce qui est programmé chaque jour sur chaque écran."""
-    sql = SPOT_SELECT + " WHERE s.start_date <= ? AND s.end_date >= ?"
+    """Calcule, à partir des productions programmées, ce qui passe chaque jour sur chaque écran."""
+    sql = PRODUCTION_SELECT + " WHERE p.start_date IS NOT NULL AND p.start_date <= ? AND p.end_date >= ?"
     params: list[Any] = [end.isoformat(), start.isoformat()]
     if not include_archived:
-        sql += " AND s.archived = 0"
-    if not include_ended:
-        sql += " AND s.status != 'TERMINE'"
+        sql += " AND p.archived = 0"
     if media:
-        sql += " AND s.media = ?"
+        sql += " AND p.media = ?"
         params.append(media)
     if client_id:
-        sql += " AND c.client_id = ?"
+        sql += " AND p.client_id = ?"
         params.append(client_id)
-    if spot_id:
-        sql += " AND s.id = ?"
-        params.append(spot_id)
-    spots = enrich_spots(conn, rows(conn.execute(sql, params)))
+    if production_id:
+        sql += " AND p.id = ?"
+        params.append(production_id)
+    prods = enrich_productions(conn, rows(conn.execute(sql, params)))
     slot_ids = {s["id"] for s in slots}
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     cells: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-    for sp in spots:
-        s_start, s_end = parse_date(sp["start_date"]), parse_date(sp["end_date"])
-        if not s_start or not s_end:
+    for pr in prods:
+        p_start, p_end = parse_date(pr["start_date"]), parse_date(pr["end_date"])
+        if not p_start or not p_end:
             continue
-        mask = (sp["active_days"] or "1111111").ljust(7, "0")
+        mask = (pr["active_days"] or "1111111").ljust(7, "0")
         for d in days:
-            if not (s_start <= d <= s_end) or mask[d.weekday()] != "1":
+            if not (p_start <= d <= p_end) or mask[d.weekday()] != "1":
                 continue
-            for pl in sp["placements"]:
+            st = diffusion_status(pr, d) if d < today() else pr["diffusion_status"]
+            for pl in pr["placements"]:
                 if pl["slot_id"] not in slot_ids:
                     continue
                 cells[(d.isoformat(), pl["slot_id"])].append({
-                    "spot_id": sp["id"], "title": sp["title"], "reference": sp["reference"],
-                    "client_id": sp["client_id"], "client_name": sp["client_name"],
-                    "campaign_name": sp["campaign_name"], "duration_sec": sp["duration_sec"],
-                    "passages": pl["passages_per_day"], "status": sp["effective_status"],
-                    "has_error": any(i["level"] == "error" for i in sp["issues"]),
+                    "production_id": pr["id"], "title": pr["title"], "reference": pr["reference"],
+                    "client_id": pr["client_id"], "client_name": pr["client_name"],
+                    "campaign_name": pr["campaign_name"] or "", "duration_sec": pr["duration_sec"],
+                    "passages": pl["passages_per_day"], "status": st, "stage": pr["stage"],
+                    "has_error": any(i["level"] == "error" for i in pr["issues"]),
                 })
-    return spots, cells
+    return prods, cells
 
 
 def _write_log(conn: sqlite3.Connection, cells: dict[tuple[str, int], list[dict[str, Any]]],
                slots: dict[int, dict[str, Any]]) -> None:
     conn.executemany(
         "INSERT INTO diffusion_log(day, slot_id, slot_name, slot_media, slot_category, slot_start, slot_end, slot_order,"
-        " capacity_sec, spot_id, title, reference, client_id, client_name, campaign_name, duration_sec, passages, status)"
+        " capacity_sec, production_id, title, reference, client_id, client_name, campaign_name, duration_sec, passages, status)"
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [(d, sid, slots[sid]["name"], slots[sid]["media"], slots[sid]["category"], slots[sid]["start_time"] or "",
-          slots[sid]["end_time"] or "", slots[sid]["sort_order"], slots[sid]["capacity_sec"], it["spot_id"], it["title"],
+          slots[sid]["end_time"] or "", slots[sid]["sort_order"], slots[sid]["capacity_sec"], it["production_id"], it["title"],
           it["reference"] or "", it["client_id"], it["client_name"], it["campaign_name"], it["duration_sec"],
           it["passages"], it["status"])
          for (d, sid), items in cells.items() for it in items])
@@ -265,19 +292,19 @@ def _write_log(conn: sqlite3.Connection, cells: dict[tuple[str, int], list[dict[
 def freeze_history(conn: sqlite3.Connection, upto: date | None = None) -> int:
     """Fige dans l'historique (diffusion_log) tous les jours passés pas encore figés.
 
-    Appelé à chaque consultation du planning et avant toute modification d'un spot ou d'un créneau :
-    les jours passés gardent ainsi ce qui était programmé, même si le spot est ensuite modifié,
+    Appelé à chaque consultation du planning et avant toute modification d'une production ou d'un créneau :
+    les jours passés gardent ainsi ce qui était programmé, même si la production est ensuite modifiée,
     archivé ou supprimé. Renvoie le nombre de jours figés."""
     upto = upto or today() - timedelta(days=1)
     first, last = (parse_date(x) for x in conn.execute("SELECT MIN(day), MAX(day) FROM diffusion_days").fetchone())
-    oldest = parse_date(conn.execute("SELECT MIN(start_date) FROM spots").fetchone()[0])
+    oldest = parse_date(conn.execute("SELECT MIN(start_date) FROM productions").fetchone()[0])
     ranges: list[tuple[date, date, bool]] = []  # (début, fin, reconstitution)
     if last is None:
-        # première fois : on reconstitue le passé à partir des spots existants (archivés et terminés compris)
+        # première fois : on reconstitue le passé à partir des productions existantes (archivées comprises)
         if oldest and oldest <= upto:
             ranges.append((oldest, upto, True))
     else:
-        if oldest and oldest < first:  # spot saisi après coup, antérieur à tout l'historique
+        if oldest and oldest < first:  # production programmée après coup, antérieure à tout l'historique
             ranges.append((oldest, min(first - timedelta(days=1), upto), True))
         if last < upto:
             ranges.append((last + timedelta(days=1), upto, False))
@@ -290,7 +317,7 @@ def freeze_history(conn: sqlite3.Connection, upto: date | None = None) -> int:
         cur = start
         while cur <= end:
             stop = min(cur + timedelta(days=91), end)
-            _, cells = _spot_cells(conn, cur, stop, all_slots, include_archived=backfill, include_ended=backfill)
+            _, cells = _prod_cells(conn, cur, stop, all_slots, include_archived=backfill)
             _write_log(conn, cells, by_id)
             conn.executemany("INSERT OR IGNORE INTO diffusion_days(day) VALUES (?)",
                              [((cur + timedelta(days=i)).isoformat(),) for i in range((stop - cur).days + 1)])
@@ -300,22 +327,23 @@ def freeze_history(conn: sqlite3.Connection, upto: date | None = None) -> int:
     return n
 
 
-def add_spot_to_history(conn: sqlite3.Connection, spot_id: int) -> None:
-    """Spot saisi après coup avec des dates passées : on l'ajoute aux jours déjà figés."""
+def add_production_to_history(conn: sqlite3.Connection, prod_id: int) -> None:
+    """Programmation saisie après coup avec des dates passées : on l'ajoute aux jours déjà figés."""
     first, last = (parse_date(x) for x in conn.execute("SELECT MIN(day), MAX(day) FROM diffusion_days").fetchone())
-    sp = conn.execute("SELECT start_date FROM spots WHERE id = ?", (spot_id,)).fetchone()
-    if not last or not sp or (parse_date(sp[0]) or last) > last:
+    pr = conn.execute("SELECT start_date FROM productions WHERE id = ?", (prod_id,)).fetchone()
+    start = parse_date(pr[0]) if pr else None
+    if not last or not start or start > last:
         return  # jours encore non figés : ils le seront au prochain passage de freeze_history
     all_slots = rows(conn.execute("SELECT * FROM slots"))
-    start = max(parse_date(sp[0]), first)
-    conn.execute("DELETE FROM diffusion_log WHERE spot_id = ? AND day BETWEEN ? AND ?",
-                 (spot_id, start.isoformat(), last.isoformat()))
-    _, cells = _spot_cells(conn, start, last, all_slots, spot_id=spot_id)
+    start = max(start, first)
+    conn.execute("DELETE FROM diffusion_log WHERE production_id = ? AND day BETWEEN ? AND ?",
+                 (prod_id, start.isoformat(), last.isoformat()))
+    _, cells = _prod_cells(conn, start, last, all_slots, production_id=prod_id, include_archived=True)
     _write_log(conn, cells, {s["id"]: s for s in all_slots})
 
 
 def rebuild_history(conn: sqlite3.Connection, start: date, end: date) -> int:
-    """Recalcule l'historique d'une période passée à partir des spots actuels (correction d'erreur de saisie)."""
+    """Recalcule l'historique d'une période passée à partir des productions actuelles (correction d'erreur)."""
     end = min(end, today() - timedelta(days=1))
     if end < start:
         return 0
@@ -325,7 +353,7 @@ def rebuild_history(conn: sqlite3.Connection, start: date, end: date) -> int:
     cur, n = start, 0
     while cur <= end:
         stop = min(cur + timedelta(days=91), end)
-        _, cells = _spot_cells(conn, cur, stop, all_slots, include_archived=True)
+        _, cells = _prod_cells(conn, cur, stop, all_slots, include_archived=True)
         _write_log(conn, cells, {s["id"]: s for s in all_slots})
         conn.executemany("INSERT OR IGNORE INTO diffusion_days(day) VALUES (?)",
                          [((cur + timedelta(days=i)).isoformat(),) for i in range((stop - cur).days + 1)])
@@ -335,9 +363,9 @@ def rebuild_history(conn: sqlite3.Connection, start: date, end: date) -> int:
     return n
 
 
-def spot_history(conn: sqlite3.Connection, spot_id: int) -> dict[str, Any]:
+def production_history(conn: sqlite3.Connection, prod_id: int) -> dict[str, Any]:
     r = conn.execute("SELECT COUNT(DISTINCT day), COALESCE(SUM(passages), 0), MIN(day), MAX(day)"
-                     " FROM diffusion_log WHERE spot_id = ?", (spot_id,)).fetchone()
+                     " FROM diffusion_log WHERE production_id = ?", (prod_id,)).fetchone()
     return {"days": r[0], "passages": r[1], "first": r[2], "last": r[3]}
 
 
@@ -356,7 +384,8 @@ def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str 
     if media:
         slot_sql += " AND media = ?"
         params.append(media)
-    slots = rows(conn.execute(slot_sql + " ORDER BY media DESC, sort_order, start_time", params))
+    slots = rows(conn.execute(slot_sql + " ORDER BY " + SLOT_ORDER, params))
+    sup_order = {r[0]: r[1] for r in conn.execute("SELECT code, sort_order FROM ref_items WHERE kind = 'supports'")}
 
     # 1) jours passés : historique figé
     cells: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
@@ -385,20 +414,20 @@ def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str 
                               "active": cur_slot["active"] if cur_slot else 0, "history_only": True})
                 existing.add(h["slot_id"])
             cells[(h["day"], h["slot_id"])].append({
-                "spot_id": h["spot_id"], "title": h["title"], "reference": h["reference"],
+                "production_id": h["production_id"], "title": h["title"], "reference": h["reference"],
                 "client_name": h["client_name"], "duration_sec": h["duration_sec"], "passages": h["passages"],
                 "status": "HISTORIQUE", "has_error": False, "history": True})
             cap[(h["day"], h["slot_id"])] = h["capacity_sec"]
-        slots.sort(key=lambda s: (s["media"] != "TV", s["sort_order"], s["start_time"] or ""))
+        slots.sort(key=lambda s: (sup_order.get(s["media"], 999), s["sort_order"], s["start_time"] or ""))
     frozen_set = set(frozen)
 
     # 2) aujourd'hui et la suite (ou jours passés pas encore figés) : calcul en direct
     live_start = start
     while live_start <= end and live_start.isoformat() in frozen_set:
         live_start += timedelta(days=1)
-    spots: list[dict[str, Any]] = []
+    prods: list[dict[str, Any]] = []
     if live_start <= end:
-        spots, live = _spot_cells(conn, live_start, end, [s for s in slots if not s.get("history_only")],
+        prods, live = _prod_cells(conn, live_start, end, [s for s in slots if not s.get("history_only")],
                                   media=media, client_id=client_id)
         for k, items in live.items():
             if k[0] not in frozen_set:
@@ -415,13 +444,15 @@ def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str 
         if used > c:
             overloads.append({"date": d, "slot_id": slot_id, "used_sec": used, "capacity_sec": c})
 
-    spot_issues_list = [
-        {"spot_id": s["id"], "title": s["title"], "client_name": s["client_name"], **i}
-        for s in spots for i in s["issues"]
+    issues_list = [
+        {"production_id": p["id"], "title": p["title"], "client_name": p["client_name"], **i}
+        for p in prods for i in p["issues"]
     ]
     return {
         "start": start.isoformat(), "end": end.isoformat(), "today": ref.isoformat(),
         "days": days, "history_days": sorted(frozen_set),
         "slots": slots, "entries": entries,
-        "overloads": overloads, "issues": spot_issues_list,
+        "overloads": overloads, "issues": issues_list,
+        "events": events.day_markers(conn, start, end),
+        "hijri": {d: events.hijri_label(date.fromisoformat(d)) for d in days},
     }
