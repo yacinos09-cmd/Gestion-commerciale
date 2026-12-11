@@ -94,6 +94,24 @@ def seed_demo() -> bool:
             for name, n in p[13]:
                 conn.execute("INSERT INTO placements(production_id, slot_id, passages_per_day) VALUES (?,?,?)",
                              (cur.lastrowid, slot[name], n))
+        # Vidéos qui reviennent : chaque mois du 15 au 20, et pendant le Ramadan chaque année
+        ramadan = conn.execute("SELECT id FROM annual_events WHERE name = 'Ramadan'").fetchone()
+        for client, title, media, ref, start, end, kind, rf, rt, ev, places in (
+            (cids[0], "Virement des salaires — 20s", "TV", "BH-TV-02", d(-60), d(300), "MENSUEL", 15, 20, None,
+             [("Après JT 13h", 1), ("Avant JT 20h", 1)]),
+            (cids[2], "Offre spéciale Ramadan — 30s", "TV", "SM-TV-02", d(0), d(500), "EVENEMENT", None, None,
+             ramadan[0] if ramadan else None, [("Après JT 20h", 2)]),
+        ):
+            if kind == "EVENEMENT" and not ev:
+                continue
+            cur = conn.execute(
+                "INSERT INTO productions(client_id, title, media, format, responsible, stage, reference, duration_sec,"
+                " start_date, end_date, recur_kind, recur_from, recur_to, recur_event_id, brief)"
+                " VALUES (?,?,?,?,?,'PRET',?,?,?,?,?,?,?,?, 'Vidéo récurrente demandée par le client.')",
+                (client, title, media, "Spot 30 s", "Karim", ref, 30 if "30s" in title else 20, start, end, kind, rf, rt, ev))
+            for name, n in places:
+                conn.execute("INSERT INTO placements(production_id, slot_id, passages_per_day) VALUES (?,?,?)",
+                             (cur.lastrowid, slot[name], n))
         # Planning de prospection : rendez-vous passés (avec compte rendu) et à venir
         visits = [
             ("regie", cids[0], "", d(-6), "10:00", "Siège Banque Horizon", "Renouvellement campagne habitat",

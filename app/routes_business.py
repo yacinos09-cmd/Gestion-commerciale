@@ -293,10 +293,13 @@ def set_diffusion(prod_id: int, data: DiffusionIn, user: dict = Depends(CAN_DIFF
         if slot["media"] != p["media"]:
             raise HTTPException(422, f"L'écran « {slot['name']} » est un écran {slot['media']}, "
                                      f"incompatible avec une production {p['media']}")
+    if data.recur_event_id and not one(conn, "SELECT 1 FROM annual_events WHERE id = ?", (data.recur_event_id,)):
+        raise HTTPException(422, "Événement annuel inexistant")
     logic.freeze_history(conn)  # les jours passés gardent l'ancienne programmation
-    conn.execute("UPDATE productions SET start_date=?, end_date=?, active_days=?, diffusion_notes=?,"
-                 " updated_at=datetime('now','localtime') WHERE id=?",
-                 (_ds(data.start_date), _ds(data.end_date), data.active_days, data.diffusion_notes, prod_id))
+    conn.execute("UPDATE productions SET start_date=?, end_date=?, active_days=?, diffusion_notes=?, recur_kind=?,"
+                 " recur_from=?, recur_to=?, recur_event_id=?, updated_at=datetime('now','localtime') WHERE id=?",
+                 (_ds(data.start_date), _ds(data.end_date), data.active_days, data.diffusion_notes, data.recur_kind,
+                  data.recur_from, data.recur_to, data.recur_event_id, prod_id))
     conn.execute("DELETE FROM placements WHERE production_id = ?", (prod_id,))
     conn.executemany("INSERT INTO placements(production_id, slot_id, passages_per_day) VALUES (?,?,?)",
                      [(prod_id, pl.slot_id, pl.passages_per_day) for pl in data.placements])
@@ -305,6 +308,9 @@ def set_diffusion(prod_id: int, data: DiffusionIn, user: dict = Depends(CAN_DIFF
     after = f"{_fd(_ds(data.start_date))} → {_fd(_ds(data.end_date))}"
     comment = (f"Diffusion : {after}, {len(data.placements)} écran(s)" if before == after or not p["start_date"]
                else f"Diffusion modifiée : {before} devient {after}, {len(data.placements)} écran(s)")
+    rl = logic.recur_label(data.model_dump(), {r[0]: r[1] for r in conn.execute("SELECT id, name FROM annual_events")})
+    if rl:
+        comment += f" — {rl.lower()}"
     if not data.start_date:
         comment = "Diffusion retirée du planning"
     conn.execute("INSERT INTO production_history(production_id, user_id, from_stage, to_stage, comment) VALUES (?,?,?,?,?)",
@@ -419,9 +425,12 @@ def dashboard(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(ge
     horizon = (ref - timedelta(days=7)).isoformat()
     prods = _filtered(conn, " WHERE p.archived = 0", [], " ORDER BY (p.deadline IS NULL), p.deadline")
     programmed = sorted([p for p in prods if p["start_date"] and p["end_date"] >= horizon], key=lambda p: p["end_date"])
-    on_air = [p for p in programmed if p["diffusion_status"] == "A_L_ANTENNE"]
+    # vidéo répétée (chaque mois, pendant un événement) entre deux passages : « en pause », rangée dans « à venir »
+    paused = [p for p in programmed if p["diffusion_status"] == "A_L_ANTENNE" and p["recur"] and not p["recur"]["today"]]
+    on_air = [p for p in programmed if p["diffusion_status"] == "A_L_ANTENNE" and p not in paused]
     recently_ended = [p for p in programmed if p["diffusion_status"] == "TERMINEE"]
-    upcoming = sorted([p for p in programmed if p["start_date"] > ref.isoformat()], key=lambda p: p["start_date"])
+    upcoming = [p for p in programmed if p["start_date"] > ref.isoformat()] + [p for p in paused if p["recur"]["next"]]
+    upcoming.sort(key=lambda p: (p["recur"] or {}).get("next") or p["start_date"])
     open_prods = [p for p in prods if p["stage"] != "PRET"]
     ready_recent = sorted([p for p in prods if p["stage"] == "PRET" and p["updated_at"] >= horizon],
                           key=lambda p: p["updated_at"], reverse=True)
