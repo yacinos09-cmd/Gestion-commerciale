@@ -73,51 +73,77 @@ def test_rbac(client, admin):
     assert p.json()["alert"]["level"] == "late"
 
 
-def test_spot_rules_and_planning(client, admin):
+def make_prod(client, h, client_id, campaign_id=None, media="TV", title="Prod", stage="PRET", duration=30,
+              start=None, end=None, placements=(), **extra):
+    r = client.post("/api/productions", headers=h, json={"client_id": client_id, "campaign_id": campaign_id,
+                                                         "title": title, "media": media, "stage": stage,
+                                                         "duration_sec": duration, **extra})
+    assert r.status_code == 201, r.text
+    p = r.json()
+    if start:
+        r = client.put(f"/api/productions/{p['id']}/diffusion", headers=h, json={
+            "start_date": start, "end_date": end, "placements": [{"slot_id": s, "passages_per_day": n}
+                                                                 for s, n in placements]})
+        assert r.status_code == 200, r.text
+        p = r.json()
+    return p
+
+
+def test_production_diffusion_rules_and_planning(client, admin):
     slots = client.get("/api/slots", headers=admin).json()
     tv_slot = next(s for s in slots if s["media"] == "TV")
     radio_slot = next(s for s in slots if s["media"] == "RADIO")
     cl = client.post("/api/clients", headers=admin, json={"name": "Annonceur"}).json()
     camp = client.post("/api/campaigns", headers=admin,
                        json={"client_id": cl["id"], "name": "Camp", "start_date": d(-5), "end_date": d(10)}).json()
+    p = make_prod(client, admin, cl["id"], camp["id"], title="Bad")
+    assert p["diffusion_status"] == "NON_PROGRAMMEE"
 
-    # période invalide
-    r = client.post("/api/spots", headers=admin, json={
-        "campaign_id": camp["id"], "media": "TV", "title": "Bad", "start_date": d(5), "end_date": d(1)})
+    # période invalide, période incomplète
+    url = f"/api/productions/{p['id']}/diffusion"
+    assert client.put(url, headers=admin, json={"start_date": d(5), "end_date": d(1)}).status_code == 422
+    assert client.put(url, headers=admin, json={"start_date": d(5)}).status_code == 422
+    # écran radio sur une production TV refusé
+    r = client.put(url, headers=admin, json={"start_date": d(0), "end_date": d(3),
+                                            "placements": [{"slot_id": radio_slot["id"]}]})
     assert r.status_code == 422
+    # support inconnu refusé
+    assert client.post("/api/productions", headers=admin,
+                       json={"client_id": cl["id"], "title": "X", "media": "CINEMA"}).status_code == 422
 
-    # créneau radio sur spot TV refusé
-    r = client.post("/api/spots", headers=admin, json={
-        "campaign_id": camp["id"], "media": "TV", "title": "Bad", "start_date": d(0), "end_date": d(3),
-        "placements": [{"slot_id": radio_slot["id"]}]})
-    assert r.status_code == 422
+    # production pas prête déjà programmée → erreur
+    nv = make_prod(client, admin, cl["id"], camp["id"], title="Non validé", stage="MONTAGE",
+                   start=d(0), end=d(2), placements=[(tv_slot["id"], 1)])
+    assert nv["diffusion_status"] == "EN_PRODUCTION"
+    assert any(i["level"] == "error" for i in nv["issues"])
 
-    # spot non validé déjà programmé → erreur
-    r = client.post("/api/spots", headers=admin, json={
-        "campaign_id": camp["id"], "media": "TV", "title": "Non validé", "duration_sec": 30,
-        "start_date": d(0), "end_date": d(2), "status": "EN_PRODUCTION",
-        "placements": [{"slot_id": tv_slot["id"], "passages_per_day": 1}]})
-    assert r.status_code == 201, r.text
-    assert any(i["level"] == "error" for i in r.json()["issues"])
-
-    # spot validé en cours, expire dans 2 jours, surcharge de l'écran
-    r = client.post("/api/spots", headers=admin, json={
-        "campaign_id": camp["id"], "media": "TV", "title": "Gros spot", "duration_sec": 60,
-        "start_date": d(-1), "end_date": d(2), "status": "VALIDE",
-        "placements": [{"slot_id": tv_slot["id"], "passages_per_day": 10}]})
-    spot = r.json()
-    assert spot["effective_status"] == "EN_COURS"
-    assert spot["expiry"]["level"] == "critical"
+    # production prête à l'antenne, sort dans 2 jours, surcharge de l'écran
+    big = make_prod(client, admin, cl["id"], camp["id"], title="Gros spot", duration=60,
+                    start=d(-1), end=d(2), placements=[(tv_slot["id"], 10)])
+    assert big["diffusion_status"] == "A_L_ANTENNE"
+    assert big["expiry"]["level"] == "critical"
+    # changer le support d'une production programmée sur un écran TV : refusé
+    assert client.put(f"/api/productions/{big['id']}", headers=admin, json={
+        "client_id": cl["id"], "title": "Gros spot", "media": "RADIO", "stage": "PRET"}).status_code == 422
 
     plan = client.get(f"/api/planning?start={d(0)}&end={d(6)}", headers=admin).json()
     assert len(plan["days"]) == 7
     assert plan["overloads"], "la surcharge de l'écran doit être détectée"
     cell = next(e for e in plan["entries"] if e["date"] == d(0) and e["slot_id"] == tv_slot["id"])
     assert len(cell["items"]) == 2
+    assert {i["production_id"] for i in cell["items"]} == {nv["id"], big["id"]}
 
     dash = client.get("/api/dashboard", headers=admin).json()
     assert dash["kpi"]["on_air"] >= 1
     assert dash["kpi"]["issues"] >= 1
+    assert any(p["id"] == big["id"] for p in dash["on_air"])
+
+    # arrêt anticipé : dernier jour = hier
+    st = client.post(f"/api/productions/{big['id']}/stop", headers=admin).json()
+    assert st["end_date"] == d(-1) and st["diffusion_status"] == "TERMINEE"
+    assert "arrêtée" in st["history"][0]["comment"]
+    # le spot n'existe plus comme entité séparée
+    assert client.get("/api/spots", headers=admin).status_code in (404, 405)
 
     # suppression du client refusée (il a des campagnes) mais archivage possible
     assert client.delete(f"/api/clients/{cl['id']}", headers=admin).status_code == 409
@@ -311,44 +337,45 @@ def test_diffusion_history_is_kept(client, admin):
     radio = next(s for s in slots if s["media"] == "RADIO")
     cl = client.post("/api/clients", headers=admin, json={"name": "Client Historique"}).json()
     camp = client.post("/api/campaigns", headers=admin, json={"client_id": cl["id"], "name": "Camp hist"}).json()
-    sp = client.post("/api/spots", headers=admin, json={
-        "campaign_id": camp["id"], "media": "RADIO", "title": "Ancien titre", "duration_sec": 20,
-        "start_date": d(-5), "end_date": d(5), "status": "VALIDE",
-        "placements": [{"slot_id": radio["id"], "passages_per_day": 2}]}).json()
+    sp = make_prod(client, admin, cl["id"], camp["id"], media="RADIO", title="Ancien titre", duration=20,
+                   start=d(-5), end=d(5), placements=[(radio["id"], 2)])
 
-    def cell(day, spot_id=None):
+    def cell(day, pid=None):
         plan = client.get(f"/api/planning?start={d(-6)}&end={d(2)}&client_id={cl['id']}", headers=admin).json()
         e = next((e for e in plan["entries"] if e["date"] == day and e["slot_id"] == radio["id"]), None)
-        return plan, [i for i in (e["items"] if e else []) if spot_id is None or i["spot_id"] == spot_id]
+        return plan, [i for i in (e["items"] if e else []) if pid is None or i["production_id"] == pid]
 
     plan, items = cell(d(-2), sp["id"])
     assert d(-2) in plan["history_days"] and d(0) not in plan["history_days"]
     assert items and items[0]["history"] and items[0]["title"] == "Ancien titre"
 
     # modification : le passé garde l'ancienne programmation, l'avenir prend la nouvelle
-    upd = {"campaign_id": camp["id"], "media": "RADIO", "title": "Nouveau titre", "duration_sec": 20,
-           "start_date": d(0), "end_date": d(5), "status": "VALIDE",
-           "placements": [{"slot_id": radio["id"], "passages_per_day": 1}]}
-    assert client.put(f"/api/spots/{sp['id']}", headers=admin, json=upd).status_code == 200
+    assert client.put(f"/api/productions/{sp['id']}", headers=admin, json={
+        "client_id": cl["id"], "campaign_id": camp["id"], "media": "RADIO", "title": "Nouveau titre",
+        "duration_sec": 20, "stage": "PRET"}).status_code == 200
+    r = client.put(f"/api/productions/{sp['id']}/diffusion", headers=admin, json={
+        "start_date": d(0), "end_date": d(5), "placements": [{"slot_id": radio["id"], "passages_per_day": 1}]})
+    assert r.status_code == 200 and "devient" in r.json()["history"][0]["comment"]
     _, items = cell(d(-2), sp["id"])
     assert items[0]["title"] == "Ancien titre" and items[0]["passages"] == 2
     _, items = cell(d(1), sp["id"])
     assert items[0]["title"] == "Nouveau titre" and not items[0].get("history")
-    assert client.get(f"/api/spots/{sp['id']}", headers=admin).json()["history"]["days"] >= 5
+    assert client.get(f"/api/productions/{sp['id']}", headers=admin).json()["broadcast_history"]["days"] >= 5
 
     # suppression : l'historique des jours passés reste
-    assert client.delete(f"/api/spots/{sp['id']}", headers=admin).status_code == 200
+    assert client.delete(f"/api/productions/{sp['id']}", headers=admin).status_code == 200
     _, items = cell(d(-2), sp["id"])
     assert items and items[0]["title"] == "Ancien titre"
     _, items = cell(d(1), sp["id"])
     assert not items
 
-    # spot saisi après coup avec des dates passées : ajouté à l'historique
-    late = client.post("/api/spots", headers=admin, json={**upd, "title": "Saisi en retard", "start_date": d(-3)}).json()
+    # programmation saisie après coup avec des dates passées : ajoutée à l'historique
+    late = make_prod(client, admin, cl["id"], camp["id"], media="RADIO", title="Saisi en retard", duration=20,
+                     start=d(-3), end=d(5), placements=[(radio["id"], 1)])
     _, items = cell(d(-3), late["id"])
     assert items and items[0]["history"]
 
-    # recalcul par l'administrateur (le spot supprimé disparaît du passé), interdit aux autres rôles
+    # recalcul par l'administrateur (la production supprimée disparaît du passé), interdit aux autres rôles
     lect = login(client, "dir1", "secret1")
     assert client.post(f"/api/planning/history/rebuild?start={d(-6)}&end={d(-1)}", headers=lect).status_code == 403
     assert client.post(f"/api/planning/history/rebuild?start={d(-6)}&end={d(-1)}", headers=admin).json()["days"] == 6
@@ -431,3 +458,245 @@ def test_prospection_history_kept(client, admin):
     assert any(u["id"] == me["id"] and u["active"] == 0 for u in sales)
     res = client.get(f"/api/prospection/visits?start={d(-7)}&end={d(7)}&user_id={me['id']}", headers=admin).json()
     assert len(res["visits"]) == 1
+
+
+def test_permissions_and_job_titles(client, admin):
+    ref = client.get("/api/reference", headers=admin).json()
+    chef = next(j for j in ref["job_titles"] if j["name"] == "Chef de publicité")
+    # l'administrateur ajoute un intitulé de poste
+    r = client.post("/api/reference/job_titles", headers=admin, json={"name": "Responsable grands comptes"})
+    assert r.status_code == 201
+    new_job = r.json()
+    # commercial sans le droit « diffusion » : il ne peut pas programmer
+    r = client.post("/api/users", headers=admin, json={
+        "username": "vend9", "full_name": "Vendeur Neuf", "role": "commercial", "password": "secret1",
+        "job_title_id": new_job["id"], "permissions": ["clients", "prospection"]})
+    assert r.status_code == 201, r.text
+    assert set(r.json()["perms"]) == {"clients", "prospection"}
+    v9 = login(client, "vend9", "secret1")
+    me = client.get("/api/auth/me", headers=v9).json()
+    assert me["job_title"] == "Responsable grands comptes"
+    cl = client.post("/api/clients", headers=v9, json={"name": "Client vend9"}).json()
+    assert client.post("/api/productions", headers=v9, json={"client_id": cl["id"], "title": "P",
+                                                              "media": "TV"}).status_code == 403
+    p = make_prod(client, admin, cl["id"])
+    r = client.put(f"/api/productions/{p['id']}/diffusion", headers=v9, json={})
+    assert r.status_code == 403 and "Programmation" in r.json()["detail"]
+    # l'administrateur coche « diffusion » : autorisé
+    users = client.get("/api/users", headers=admin).json()
+    u = next(x for x in users if x["username"] == "vend9")
+    assert u["job_title"] == "Responsable grands comptes"
+    r = client.put(f"/api/users/{u['id']}", headers=admin, json={
+        "username": "vend9", "full_name": "Vendeur Neuf", "role": "commercial", "active": True,
+        "job_title_id": chef["id"], "permissions": ["clients", "prospection", "diffusion"]})
+    assert r.status_code == 200
+    assert client.put(f"/api/productions/{p['id']}/diffusion", headers=v9, json={}).status_code == 200
+    # un intitulé utilisé ne peut pas être supprimé, un intitulé libre oui
+    assert client.delete(f"/api/reference/job_titles/{chef['id']}", headers=admin).status_code == 409
+    assert client.delete(f"/api/reference/job_titles/{new_job['id']}", headers=admin).status_code == 200
+    # la prospection suit le droit coché
+    names = [c["username"] for c in client.get("/api/prospection/commercials", headers=admin).json()]
+    assert "vend9" in names and "prod1" not in names
+    # un compte lecture seule ne peut pas recevoir de droits ; les non-admins ne gèrent pas les listes
+    assert client.post("/api/users", headers=admin, json={
+        "username": "lect9", "role": "lecture", "password": "secret1", "permissions": ["clients"]}).status_code == 422
+    assert client.post("/api/reference/formats", headers=v9, json={"name": "X"}).status_code == 403
+
+
+def test_reference_lists_supports_formats(client, admin):
+    # nouveau support « Web » avec sa catégorie d'écran et un écran
+    r = client.post("/api/reference/supports", headers=admin, json={"code": "web", "name": "Web", "color": "#0ea5e9"})
+    assert r.status_code == 201 and r.json()["code"] == "WEB"
+    assert client.post("/api/reference/supports", headers=admin, json={"code": "WEB", "name": "Web 2"}).status_code == 409
+    cat = client.post("/api/reference/slot_categories", headers=admin,
+                      json={"code": "PREROLL", "name": "Pré-roll vidéo", "parent": "WEB"}).json()
+    # catégorie TV sur un écran Web : refusé
+    assert client.post("/api/slots", headers=admin, json={"media": "WEB", "category": "AVANT_JT",
+                                                          "name": "X"}).status_code == 422
+    slot = client.post("/api/slots", headers=admin, json={"media": "WEB", "category": cat["code"],
+                                                          "name": "Site — page d'accueil", "capacity_sec": 600}).json()
+    cl = client.post("/api/clients", headers=admin, json={"name": "Client Web"}).json()
+    p = make_prod(client, admin, cl["id"], media="WEB", title="Bannière vidéo", format="Spot 15 s", duration=15,
+                  start=d(0), end=d(3), placements=[(slot["id"], 5)])
+    assert p["media_label"] == "Web" and p["diffusion_status"] == "A_L_ANTENNE"
+    plan = client.get(f"/api/planning?start={d(0)}&end={d(1)}&media=WEB", headers=admin).json()
+    assert [s["name"] for s in plan["slots"]] == ["Site — page d'accueil"] and plan["entries"]
+    # renommer TV en « Télévision nationale » : le code ne change pas
+    tv = next(s for s in client.get("/api/reference", headers=admin).json()["supports"] if s["code"] == "TV")
+    r = client.put(f"/api/reference/supports/{tv['id']}", headers=admin,
+                   json={"code": "AUTRE", "name": "Télévision nationale", "color": "#2563eb", "sort_order": 10})
+    assert r.status_code == 200 and r.json()["code"] == "TV"
+    assert client.get("/api/meta", headers=admin).json()["ref"]["supports"][0]["name"] == "Télévision nationale"
+    # renommer un format : les productions suivent
+    fmt = next(f for f in client.get("/api/reference", headers=admin).json()["formats"] if f["name"] == "Spot 15 s")
+    client.put(f"/api/reference/formats/{fmt['id']}", headers=admin, json={"name": "Spot 15 secondes",
+                                                                           "duration_sec": 15, "sort_order": 10})
+    assert client.get(f"/api/productions/{p['id']}", headers=admin).json()["format"] == "Spot 15 secondes"
+    # support utilisé : suppression refusée, désactivation possible
+    sup = next(s for s in client.get("/api/reference", headers=admin).json()["supports"] if s["code"] == "WEB")
+    assert sup["used"] >= 2
+    assert client.delete(f"/api/reference/supports/{sup['id']}", headers=admin).status_code == 409
+    # nouvelle langue de voix off, proposée sur les productions
+    client.post("/api/reference/voice_langs", headers=admin, json={"code": "AM", "name": "Amharique"})
+    langs = [v["lang"] for v in client.get(f"/api/productions/{p['id']}", headers=admin).json()["voiceovers"]]
+    assert langs[-1] == "AM" and "AF" in langs
+    r = client.put(f"/api/productions/{p['id']}/voiceovers", headers=admin,
+                   json={"items": [{"lang": "AM", "required": True}]})
+    assert r.json()["vo_missing"] == ["Amharique"]
+
+
+def test_annual_events_hijri_and_notifications(client, admin):
+    from app import events
+    from app.events import date_to_hijri, hijri_to_date
+    assert hijri_to_date(1447, 9, 1) == date(2026, 2, 18)  # 1er Ramadan 1447
+    assert date_to_hijri(date(2026, 3, 20)) == (1447, 10, 1)  # Aïd el-Fitr 1447
+    evs = client.get("/api/events", headers=admin).json()
+    names = {e["name"] for e in evs}
+    assert {"Ramadan", "Fête nationale (Indépendance)", "Aïd el-Fitr", "Aïd el-Adha"} <= names
+    fn = next(e for e in evs if e["name"].startswith("Fête nationale"))
+    assert fn["next"]["start"][5:] == "06-27"
+    # événement personnalisé dans 40 jours avec préavis de 2 mois : notifié ; préavis 1 mois : pas encore
+    t = date.today() + timedelta(days=40)
+    r = client.post("/api/events", headers=admin, json={"name": "Salon annonceurs", "month": t.month, "day": t.day,
+                                                       "notice_days": 60, "duration_days": 3})
+    assert r.status_code == 201
+    ev = r.json()
+    notes = client.get("/api/events/notifications", headers=admin).json()
+    n = next(x for x in notes if x["event_id"] == ev["id"])
+    assert n["days_left"] == 40 and n["level"] == "notice"
+    assert any(x["event_id"] == ev["id"] for x in client.get("/api/dashboard", headers=admin).json()["events"])
+    client.put(f"/api/events/{ev['id']}", headers=admin, json={"name": "Salon annonceurs", "month": t.month,
+                                                               "day": t.day, "notice_days": 30, "duration_days": 3})
+    assert not any(x["event_id"] == ev["id"] for x in client.get("/api/events/notifications", headers=admin).json())
+    # marqueurs dans le planning (3 jours)
+    plan = client.get(f"/api/planning?start={t.isoformat()}&end={(t + timedelta(days=3)).isoformat()}",
+                      headers=admin).json()
+    marked = [day for day, ms in plan["events"].items() if any(m["event_id"] == ev["id"] for m in ms)]
+    assert len(marked) == 3 and plan["hijri"][t.isoformat()]
+    # Ramadan : correction de la date d'une année (annonce officielle un jour plus tard)
+    ram = next(e for e in evs if e["name"] == "Ramadan")
+    hy = date_to_hijri(date.today())[0] + 1
+    computed = hijri_to_date(hy, 9, 1)
+    r = client.put(f"/api/events/{ram['id']}/override", headers=admin,
+                   json={"occ_year": hy, "start_date": (computed + timedelta(days=1)).isoformat(), "note": "Annonce"})
+    assert r.status_code == 200
+    with __import__("app.db", fromlist=["x"]).session() as conn:
+        occ = [o for o in events.occurrences(conn, computed - timedelta(days=5), computed + timedelta(days=40))
+               if o["event_id"] == ram["id"]][0]
+    assert occ["corrected"] and occ["start"] == (computed + timedelta(days=1)).isoformat()
+    assert occ["end"] == (computed + timedelta(days=30)).isoformat()
+    assert client.put(f"/api/events/{ram['id']}/override", headers=admin,
+                      json={"occ_year": hy, "start_date": (computed + timedelta(days=90)).isoformat()}).status_code == 422
+    client.put(f"/api/events/{ram['id']}/override", headers=admin, json={"occ_year": hy, "start_date": None})
+    # droits : lecture seule ne gère pas les événements
+    lect = login(client, "dir1", "secret1")
+    assert client.post("/api/events", headers=lect, json={"name": "X", "month": 1, "day": 1}).status_code == 403
+    assert client.post("/api/events", headers=admin, json={"name": "X", "month": 2, "day": 30}).status_code == 422
+
+
+def test_migration_from_v13(tmp_path):
+    """Une base v1.3 (spots séparés) est convertie : chaque spot devient / rejoint une production."""
+    import sqlite3
+    from app import config as cfg, db
+    old = tmp_path / "old.db"
+    c = sqlite3.connect(old)
+    c.executescript("""
+    CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, full_name TEXT DEFAULT '', password_hash TEXT,
+        role TEXT, active INTEGER DEFAULT 1, must_change_password INTEGER DEFAULT 0, color TEXT DEFAULT '',
+        created_at TEXT, last_login TEXT);
+    CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, contact_name TEXT DEFAULT '', email TEXT DEFAULT '',
+        phone TEXT DEFAULT '', sector TEXT DEFAULT '', address TEXT DEFAULT '', notes TEXT DEFAULT '',
+        archived INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT);
+    CREATE TABLE campaigns (id INTEGER PRIMARY KEY, client_id INTEGER REFERENCES clients(id), name TEXT,
+        description TEXT DEFAULT '', start_date TEXT, end_date TEXT, budget REAL, archived INTEGER DEFAULT 0,
+        created_at TEXT, updated_at TEXT);
+    CREATE TABLE productions (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES clients(id),
+        campaign_id INTEGER, title TEXT NOT NULL, media TEXT NOT NULL CHECK (media IN ('TV','RADIO')),
+        format TEXT NOT NULL DEFAULT '', responsible TEXT NOT NULL DEFAULT '', deadline TEXT,
+        stage TEXT NOT NULL DEFAULT 'BRIEF', brief TEXT NOT NULL DEFAULT '', deliverables TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+    CREATE TABLE production_history (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE, user_id INTEGER,
+        from_stage TEXT, to_stage TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT '');
+    CREATE TABLE slots (id INTEGER PRIMARY KEY AUTOINCREMENT, media TEXT NOT NULL CHECK (media IN ('TV','RADIO')),
+        category TEXT NOT NULL, name TEXT NOT NULL, start_time TEXT NOT NULL DEFAULT '', end_time TEXT NOT NULL DEFAULT '',
+        capacity_sec INTEGER NOT NULL DEFAULT 180, active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE spots (id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+        production_id INTEGER REFERENCES productions(id) ON DELETE SET NULL, media TEXT NOT NULL,
+        reference TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, duration_sec INTEGER NOT NULL DEFAULT 30,
+        status TEXT NOT NULL DEFAULT 'EN_PRODUCTION', start_date TEXT NOT NULL, end_date TEXT NOT NULL,
+        active_days TEXT NOT NULL DEFAULT '1111111', notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+    CREATE TABLE placements (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        spot_id INTEGER NOT NULL REFERENCES spots(id) ON DELETE CASCADE, slot_id INTEGER NOT NULL REFERENCES slots(id),
+        passages_per_day INTEGER NOT NULL DEFAULT 1, UNIQUE (spot_id, slot_id));
+    CREATE TABLE production_voiceovers (production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+        lang TEXT NOT NULL CHECK (lang IN ('AF','FR','AR','SO','EN')), required INTEGER NOT NULL DEFAULT 0,
+        recorded INTEGER NOT NULL DEFAULT 0, recorded_at TEXT, recorded_by TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (production_id, lang));
+    CREATE TABLE mails (id INTEGER PRIMARY KEY AUTOINCREMENT, reference TEXT NOT NULL UNIQUE, received_date TEXT NOT NULL,
+        sender TEXT NOT NULL DEFAULT '', client_id INTEGER, subject TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'SCAN', text_content TEXT NOT NULL DEFAULT '',
+        priority TEXT NOT NULL DEFAULT 'NORMALE', stage TEXT NOT NULL DEFAULT 'RECU', assignee_id INTEGER, due_date TEXT,
+        campaign_id INTEGER, spot_id INTEGER REFERENCES spots(id) ON DELETE SET NULL, folder TEXT NOT NULL DEFAULT '',
+        created_by INTEGER, archived INTEGER NOT NULL DEFAULT 0, archived_at TEXT, archived_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');
+    CREATE TABLE mail_files (id INTEGER PRIMARY KEY AUTOINCREMENT, mail_id INTEGER NOT NULL REFERENCES mails(id)
+        ON DELETE CASCADE, path TEXT NOT NULL);
+    CREATE TABLE diffusion_log (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, slot_id INTEGER NOT NULL,
+        slot_name TEXT DEFAULT '', slot_media TEXT DEFAULT '', slot_category TEXT DEFAULT '', slot_start TEXT DEFAULT '',
+        slot_end TEXT DEFAULT '', slot_order INTEGER DEFAULT 0, capacity_sec INTEGER DEFAULT 0, spot_id INTEGER NOT NULL,
+        title TEXT DEFAULT '', reference TEXT DEFAULT '', client_id INTEGER, client_name TEXT DEFAULT '',
+        campaign_name TEXT DEFAULT '', duration_sec INTEGER DEFAULT 0, passages INTEGER DEFAULT 1, status TEXT DEFAULT '');
+    CREATE INDEX idx_difflog_spot ON diffusion_log(spot_id);
+    CREATE TABLE diffusion_days (day TEXT PRIMARY KEY, frozen_at TEXT);
+    INSERT INTO users VALUES (1,'admin','Admin','x','admin',1,0,'#2563eb','',NULL), (2,'com','C','x','commercial',1,0,'',
+        '',NULL), (3,'pr','P','x','production',1,0,'','',NULL);
+    INSERT INTO clients(id, name) VALUES (1, 'Banque');
+    INSERT INTO campaigns(id, client_id, name) VALUES (1, 1, 'Camp');
+    INSERT INTO productions(id, client_id, campaign_id, title, media, stage, format) VALUES
+        (1, 1, 1, 'Fiche TV', 'TV', 'PRET', '30s'), (2, 1, 1, 'Fiche partagée', 'RADIO', 'MONTAGE', '');
+    INSERT INTO production_voiceovers VALUES (2, 'SO', 1, 1, NULL, 'Studio');
+    INSERT INTO slots(id, media, category, name) VALUES (1, 'TV', 'AVANT_JT', 'Avant JT'), (2, 'RADIO', 'RADIO', 'Matinale');
+    INSERT INTO spots(id, campaign_id, production_id, media, reference, title, duration_sec, status, start_date, end_date)
+        VALUES (10, 1, 1, 'TV', 'R-1', 'Spot lié', 30, 'EN_COURS', '2026-01-01', '2026-01-31'),
+               (11, 1, NULL, 'RADIO', 'R-2', 'Spot seul', 20, 'VALIDE', '2026-02-01', '2026-02-10'),
+               (12, 1, 2, 'RADIO', 'R-3', 'Spot A de la fiche partagée', 20, 'EN_COURS', '2026-03-01', '2026-03-05'),
+               (13, 1, 2, 'RADIO', 'R-4', 'Spot B de la fiche partagée', 25, 'EN_PRODUCTION', '2026-04-01', '2026-04-05');
+    INSERT INTO placements(spot_id, slot_id, passages_per_day) VALUES (10, 1, 2), (11, 2, 1), (12, 2, 3), (13, 2, 1);
+    INSERT INTO mails(id, reference, received_date, subject, spot_id) VALUES (1, 'CR-1', '2026-01-02', 'Objet', 11);
+    INSERT INTO diffusion_log(day, slot_id, spot_id, title) VALUES ('2026-01-05', 1, 10, 'Spot lié'),
+        ('2026-01-06', 1, 99, 'Spot supprimé');
+    """)
+    c.commit()
+    c.close()
+    saved = cfg.DB_PATH
+    try:
+        cfg.DB_PATH = old
+        db.init_db()
+        conn = db.connect(old)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "spots" not in tables and "ref_items" in tables and "annual_events" in tables
+        prods = {r["title"]: dict(r) for r in conn.execute("SELECT * FROM productions")}
+        assert len(prods) == 4
+        assert prods["Fiche TV"]["reference"] == "R-1" and prods["Fiche TV"]["start_date"] == "2026-01-01"
+        assert prods["Spot seul"]["stage"] == "PRET" and prods["Spot seul"]["media"] == "RADIO"
+        assert prods["Fiche partagée"]["reference"] == "R-3"
+        copy = prods["Spot B de la fiche partagée"]
+        assert copy["stage"] == "MONTAGE" and copy["duration_sec"] == 25
+        assert conn.execute("SELECT lang FROM production_voiceovers WHERE production_id = ?",
+                            (copy["id"],)).fetchone()[0] == "SO"
+        pl = {(r[0], r[1]): r[2] for r in conn.execute("SELECT production_id, slot_id, passages_per_day FROM placements")}
+        assert pl[(prods["Fiche TV"]["id"], 1)] == 2 and pl[(prods["Fiche partagée"]["id"], 2)] == 3
+        assert conn.execute("SELECT production_id FROM mails").fetchone()[0] == prods["Spot seul"]["id"]
+        log = dict(conn.execute("SELECT title, production_id FROM diffusion_log").fetchall())
+        assert log == {"Spot lié": prods["Fiche TV"]["id"], "Spot supprimé": 0}
+        perms = dict(conn.execute("SELECT username, permissions FROM users").fetchall())
+        assert "diffusion" in perms["com"] and perms["pr"] == "productions,courrier"
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        # la migration ne repasse pas une deuxième fois
+        conn.close()
+        db.init_db()
+    finally:
+        cfg.DB_PATH = saved
