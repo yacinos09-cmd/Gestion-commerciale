@@ -9,9 +9,9 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
-SCHEMA = """
+SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS users (
     active INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
     color TEXT NOT NULL DEFAULT '',
+    job_title_id INTEGER,
+    permissions TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     last_login TEXT
 );
@@ -59,25 +61,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
-CREATE TABLE IF NOT EXISTS productions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    client_id INTEGER NOT NULL REFERENCES clients(id),
-    campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
-    title TEXT NOT NULL,
-    media TEXT NOT NULL CHECK (media IN ('TV','RADIO')),
-    format TEXT NOT NULL DEFAULT '',
-    responsible TEXT NOT NULL DEFAULT '',
-    deadline TEXT,
-    stage TEXT NOT NULL DEFAULT 'BRIEF'
-        CHECK (stage IN ('BRIEF','TOURNAGE','MONTAGE','VALIDATION','PRET')),
-    brief TEXT NOT NULL DEFAULT '',
-    deliverables TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT '',
-    archived INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-);
-
+{productions}
 CREATE TABLE IF NOT EXISTS production_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
@@ -88,44 +72,9 @@ CREATE TABLE IF NOT EXISTS production_history (
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
-CREATE TABLE IF NOT EXISTS slots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    media TEXT NOT NULL CHECK (media IN ('TV','RADIO')),
-    category TEXT NOT NULL CHECK (category IN ('AVANT_JT','APRES_JT','PROGRAMME','RADIO')),
-    name TEXT NOT NULL,
-    start_time TEXT NOT NULL DEFAULT '',
-    end_time TEXT NOT NULL DEFAULT '',
-    capacity_sec INTEGER NOT NULL DEFAULT 180,
-    active INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER NOT NULL DEFAULT 0
-);
+{slots}
 
-CREATE TABLE IF NOT EXISTS spots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
-    production_id INTEGER REFERENCES productions(id) ON DELETE SET NULL,
-    media TEXT NOT NULL CHECK (media IN ('TV','RADIO')),
-    reference TEXT NOT NULL DEFAULT '',
-    title TEXT NOT NULL,
-    duration_sec INTEGER NOT NULL DEFAULT 30,
-    status TEXT NOT NULL DEFAULT 'EN_PRODUCTION'
-        CHECK (status IN ('EN_PRODUCTION','VALIDE','EN_COURS','TERMINE')),
-    start_date TEXT NOT NULL,
-    end_date TEXT NOT NULL,
-    active_days TEXT NOT NULL DEFAULT '1111111',
-    notes TEXT NOT NULL DEFAULT '',
-    archived INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-);
-
-CREATE TABLE IF NOT EXISTS placements (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    spot_id INTEGER NOT NULL REFERENCES spots(id) ON DELETE CASCADE,
-    slot_id INTEGER NOT NULL REFERENCES slots(id),
-    passages_per_day INTEGER NOT NULL DEFAULT 1,
-    UNIQUE (spot_id, slot_id)
-);
+{placements}
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,15 +92,7 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS production_voiceovers (
-    production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
-    lang TEXT NOT NULL CHECK (lang IN ('AF','FR','AR','SO','EN')),
-    required INTEGER NOT NULL DEFAULT 0,
-    recorded INTEGER NOT NULL DEFAULT 0,
-    recorded_at TEXT,
-    recorded_by TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (production_id, lang)
-);
+{production_voiceovers}
 
 CREATE TABLE IF NOT EXISTS prospect_visits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,31 +114,7 @@ CREATE TABLE IF NOT EXISTS prospect_visits (
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
-CREATE TABLE IF NOT EXISTS mails (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    reference TEXT NOT NULL UNIQUE,
-    received_date TEXT NOT NULL,
-    sender TEXT NOT NULL DEFAULT '',
-    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
-    subject TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT '',
-    source_type TEXT NOT NULL DEFAULT 'SCAN' CHECK (source_type IN ('SCAN','TEXTE')),
-    text_content TEXT NOT NULL DEFAULT '',
-    priority TEXT NOT NULL DEFAULT 'NORMALE' CHECK (priority IN ('NORMALE','URGENTE')),
-    stage TEXT NOT NULL DEFAULT 'RECU' CHECK (stage IN ('RECU','ATTRIBUE','EN_COURS','ATTENTE','TRAITE')),
-    assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    due_date TEXT,
-    campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
-    spot_id INTEGER REFERENCES spots(id) ON DELETE SET NULL,
-    folder TEXT NOT NULL DEFAULT '',
-    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    archived INTEGER NOT NULL DEFAULT 0,
-    archived_at TEXT,
-    archived_by TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-);
+{mails}
 
 CREATE TABLE IF NOT EXISTS mail_files (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,9 +137,9 @@ CREATE TABLE IF NOT EXISTS mail_history (
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
--- Historique figé du planning de diffusion : une ligne par jour passé, écran et spot.
--- Les colonnes recopient les noms (spot, client, écran) pour rester lisibles même après
--- modification, archivage ou suppression du spot ou du créneau.
+-- Historique figé du planning de diffusion : une ligne par jour passé, écran et production.
+-- Les colonnes recopient les noms (production, client, écran) pour rester lisibles même après
+-- modification, archivage ou suppression de la production ou du créneau.
 CREATE TABLE IF NOT EXISTS diffusion_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -234,7 +151,7 @@ CREATE TABLE IF NOT EXISTS diffusion_log (
     slot_end TEXT NOT NULL DEFAULT '',
     slot_order INTEGER NOT NULL DEFAULT 0,
     capacity_sec INTEGER NOT NULL DEFAULT 0,
-    spot_id INTEGER NOT NULL,
+    production_id INTEGER NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     reference TEXT NOT NULL DEFAULT '',
     client_id INTEGER,
@@ -260,7 +177,48 @@ CREATE TABLE IF NOT EXISTS visit_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_difflog_day ON diffusion_log(day);
-CREATE INDEX IF NOT EXISTS idx_difflog_spot ON diffusion_log(spot_id);
+-- Listes de référence modifiables par l'administrateur (supports, catégories d'écran, formats,
+-- langues de voix off, intitulés de poste). « code » est l'identifiant stable utilisé ailleurs.
+CREATE TABLE IF NOT EXISTS ref_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    parent TEXT NOT NULL DEFAULT '',
+    duration_sec INTEGER,
+    color TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (kind, code)
+);
+
+-- Événements qui reviennent chaque année (fête nationale, Ramadan, Aïd…)
+CREATE TABLE IF NOT EXISTS annual_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'FIXE' CHECK (kind IN ('FIXE','HIJRI')),
+    month INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    duration_days INTEGER NOT NULL DEFAULT 1,
+    notice_days INTEGER NOT NULL DEFAULT 60,
+    color TEXT NOT NULL DEFAULT '#0d9488',
+    active INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+-- Date corrigée d'une occurrence (année grégorienne pour une date fixe, année hégirienne sinon)
+CREATE TABLE IF NOT EXISTS event_overrides (
+    event_id INTEGER NOT NULL REFERENCES annual_events(id) ON DELETE CASCADE,
+    occ_year INTEGER NOT NULL,
+    start_date TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (event_id, occ_year)
+);
+
+CREATE INDEX IF NOT EXISTS idx_difflog_prod ON diffusion_log(production_id);
+CREATE INDEX IF NOT EXISTS idx_productions_dates ON productions(start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_placements_prod ON placements(production_id);
 CREATE INDEX IF NOT EXISTS idx_visit_history ON visit_history(visit_id);
 CREATE INDEX IF NOT EXISTS idx_mails_archived ON mails(archived, received_date);
 CREATE INDEX IF NOT EXISTS idx_mails_date ON mails(received_date);
@@ -270,12 +228,92 @@ CREATE INDEX IF NOT EXISTS idx_mail_files_mail ON mail_files(mail_id);
 CREATE INDEX IF NOT EXISTS idx_visits_date ON prospect_visits(visit_date);
 CREATE INDEX IF NOT EXISTS idx_visits_user ON prospect_visits(user_id);
 CREATE INDEX IF NOT EXISTS idx_campaigns_client ON campaigns(client_id);
-CREATE INDEX IF NOT EXISTS idx_spots_campaign ON spots(campaign_id);
-CREATE INDEX IF NOT EXISTS idx_spots_dates ON spots(start_date, end_date);
 CREATE INDEX IF NOT EXISTS idx_productions_client ON productions(client_id);
 CREATE INDEX IF NOT EXISTS idx_placements_slot ON placements(slot_id);
 CREATE INDEX IF NOT EXISTS idx_audit_date ON audit_log(created_at);
 """
+
+# Tables reconstruites lors de la migration v4 → v5 : le gabarit permet de créer « nom_new ».
+TABLE_DDL = {
+    "productions": """CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL REFERENCES clients(id),
+    campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    media TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT '',
+    responsible TEXT NOT NULL DEFAULT '',
+    deadline TEXT,
+    stage TEXT NOT NULL DEFAULT 'BRIEF'
+        CHECK (stage IN ('BRIEF','TOURNAGE','MONTAGE','VALIDATION','PRET')),
+    brief TEXT NOT NULL DEFAULT '',
+    deliverables TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    reference TEXT NOT NULL DEFAULT '',
+    duration_sec INTEGER NOT NULL DEFAULT 30,
+    start_date TEXT,
+    end_date TEXT,
+    active_days TEXT NOT NULL DEFAULT '1111111',
+    diffusion_notes TEXT NOT NULL DEFAULT '',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);""",
+    "slots": """CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    media TEXT NOT NULL,
+    category TEXT NOT NULL,
+    name TEXT NOT NULL,
+    start_time TEXT NOT NULL DEFAULT '',
+    end_time TEXT NOT NULL DEFAULT '',
+    capacity_sec INTEGER NOT NULL DEFAULT 180,
+    active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);""",
+    "placements": """CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+    slot_id INTEGER NOT NULL REFERENCES slots(id),
+    passages_per_day INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (production_id, slot_id)
+);""",
+    "production_voiceovers": """CREATE TABLE IF NOT EXISTS {name} (
+    production_id INTEGER NOT NULL REFERENCES productions(id) ON DELETE CASCADE,
+    lang TEXT NOT NULL,
+    required INTEGER NOT NULL DEFAULT 0,
+    recorded INTEGER NOT NULL DEFAULT 0,
+    recorded_at TEXT,
+    recorded_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (production_id, lang)
+);""",
+    "mails": """CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference TEXT NOT NULL UNIQUE,
+    received_date TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    client_id INTEGER REFERENCES clients(id) ON DELETE SET NULL,
+    subject TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'SCAN' CHECK (source_type IN ('SCAN','TEXTE')),
+    text_content TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'NORMALE' CHECK (priority IN ('NORMALE','URGENTE')),
+    stage TEXT NOT NULL DEFAULT 'RECU' CHECK (stage IN ('RECU','ATTRIBUE','EN_COURS','ATTENTE','TRAITE')),
+    assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    due_date TEXT,
+    campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+    production_id INTEGER REFERENCES productions(id) ON DELETE SET NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT,
+    archived_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);""",
+}
+
+SCHEMA = SCHEMA_TEMPLATE.format(**{k: v.format(name=k) for k, v in TABLE_DDL.items()})
 
 DEFAULT_SLOTS = [
     # media, category, name, start, end, capacity, order
@@ -343,7 +381,7 @@ def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
 
 
 def init_db(seed_admin_password: str = "admin") -> None:
-    """Crée le schéma, les créneaux par défaut et l'administrateur initial."""
+    """Crée le schéma, les listes de référence, les créneaux par défaut et l'administrateur initial."""
     from .security import hash_password
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -356,6 +394,7 @@ def init_db(seed_admin_password: str = "admin") -> None:
         conn.executescript(SCHEMA)
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+        _seed_reference(conn)
         if conn.execute("SELECT COUNT(*) FROM slots").fetchone()[0] == 0:
             conn.executemany(
                 "INSERT INTO slots(media, category, name, start_time, end_time, capacity_sec, sort_order)"
@@ -364,9 +403,9 @@ def init_db(seed_admin_password: str = "admin") -> None:
             )
         if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             conn.execute(
-                "INSERT INTO users(username, full_name, password_hash, role, must_change_password)"
-                " VALUES ('admin', 'Administrateur', ?, 'admin', 1)",
-                (hash_password(seed_admin_password),),
+                "INSERT INTO users(username, full_name, password_hash, role, must_change_password, permissions)"
+                " VALUES ('admin', 'Administrateur', ?, 'admin', 1, ?)",
+                (hash_password(seed_admin_password), ",".join(config.ROLE_DEFAULT_PERMISSIONS["admin"])),
             )
         _assign_colors(conn)
         conn.execute("UPDATE settings SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
@@ -376,6 +415,51 @@ def init_db(seed_admin_password: str = "admin") -> None:
         conn.close()
 
 
+DEFAULT_EVENTS = [
+    # nom, type, mois, jour, durée (j), préavis (j), couleur, notes
+    ("Nouvel an", "FIXE", 1, 1, 1, 30, "#0d9488", ""),
+    ("Fête du travail", "FIXE", 5, 1, 1, 30, "#0d9488", ""),
+    ("Fête nationale (Indépendance)", "FIXE", 6, 27, 2, 60, "#16a34a", "Programmation spéciale, forte demande des annonceurs"),
+    ("Noël", "FIXE", 12, 25, 1, 30, "#0d9488", ""),
+    ("Ramadan", "HIJRI", 9, 1, 30, 60, "#b45309", "Grilles du Ramadan : préparer les offres annonceurs"),
+    ("Aïd el-Fitr", "HIJRI", 10, 1, 2, 60, "#d97706", ""),
+    ("Aïd el-Adha", "HIJRI", 12, 10, 2, 60, "#d97706", ""),
+    ("Nouvel an hégirien", "HIJRI", 1, 1, 1, 30, "#a16207", ""),
+    ("Mawlid (naissance du Prophète)", "HIJRI", 3, 12, 1, 30, "#a16207", ""),
+    ("Isra wal Mi'raj", "HIJRI", 7, 27, 1, 30, "#a16207", ""),
+]
+
+
+def _seed_reference(conn: sqlite3.Connection) -> None:
+    """Listes de référence et événements annuels par défaut (une seule fois : l'administrateur peut tout modifier)."""
+    if get_setting(conn, "reference_seeded") == "1":
+        return
+    items: list[tuple] = []
+    for i, (code, name, color) in enumerate(config.DEFAULT_SUPPORTS):
+        items.append(("supports", code, name, "", None, color, (i + 1) * 10))
+    for i, (code, name, parent) in enumerate(config.DEFAULT_SLOT_CATEGORIES):
+        items.append(("slot_categories", code, name, parent, None, "", (i + 1) * 10))
+    for i, (name, sec) in enumerate(config.DEFAULT_FORMATS):
+        items.append(("formats", f"F{i + 1}", name, "", sec, "", (i + 1) * 10))
+    for i, (code, name) in enumerate(config.DEFAULT_VOICE_LANGS):
+        items.append(("voice_langs", code, name, "", None, "", (i + 1) * 10))
+    for i, name in enumerate(config.DEFAULT_JOB_TITLES):
+        items.append(("job_titles", f"J{i + 1}", name, "", None, "", (i + 1) * 10))
+    conn.executemany("INSERT OR IGNORE INTO ref_items(kind, code, name, parent, duration_sec, color, sort_order)"
+                     " VALUES (?,?,?,?,?,?,?)", items)
+    # formats déjà utilisés par des productions existantes : on les garde dans la liste
+    used = [r[0] for r in conn.execute("SELECT DISTINCT format FROM productions WHERE format != ''")]
+    known = {r[0].lower() for r in conn.execute("SELECT name FROM ref_items WHERE kind = 'formats'")}
+    for n, name in enumerate(u for u in used if u.lower() not in known):
+        conn.execute("INSERT OR IGNORE INTO ref_items(kind, code, name, sort_order) VALUES ('formats', ?, ?, ?)",
+                     (f"F{100 + n}", name, 500 + n))
+    if conn.execute("SELECT COUNT(*) FROM annual_events").fetchone()[0] == 0:
+        conn.executemany("INSERT INTO annual_events(name, kind, month, day, duration_days, notice_days, color, notes)"
+                         " VALUES (?,?,?,?,?,?,?,?)", DEFAULT_EVENTS)
+    conn.execute("INSERT INTO settings(key, value) VALUES ('reference_seeded', '1')"
+                 " ON CONFLICT(key) DO UPDATE SET value = '1'")
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """Mise à niveau d'une base existante (versions précédentes)."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -383,12 +467,139 @@ def _migrate(conn: sqlite3.Connection) -> None:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
         if "color" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN color TEXT NOT NULL DEFAULT ''")
+        if "job_title_id" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN job_title_id INTEGER")
+        if "permissions" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN permissions TEXT NOT NULL DEFAULT ''")
+            for role, perms in config.ROLE_DEFAULT_PERMISSIONS.items():
+                conn.execute("UPDATE users SET permissions = ? WHERE role = ?", (",".join(perms), role))
     if "mails" in tables:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(mails)")}
         if "archived_at" not in cols:
             conn.execute("ALTER TABLE mails ADD COLUMN archived_at TEXT")
             conn.execute("ALTER TABLE mails ADD COLUMN archived_by TEXT NOT NULL DEFAULT ''")
             conn.execute("UPDATE mails SET archived_at = updated_at WHERE archived = 1")
+    conn.commit()
+    if "spots" in tables:
+        _migrate_spots_into_productions(conn)
+
+
+def _rebuild(conn: sqlite3.Connection, table: str, copy_cols: list[str]) -> None:
+    """Reconstruit une table selon le nouveau gabarit (suppression des listes figées TV/RADIO…)."""
+    conn.execute(TABLE_DDL[table].format(name=f"{table}_new"))
+    cols = ", ".join(copy_cols)
+    conn.execute(f"INSERT INTO {table}_new ({cols}) SELECT {cols} FROM {table}")
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+
+
+def _remap_mails(conn: sqlite3.Connection) -> None:
+    mail_cols = [r[1] for r in conn.execute("PRAGMA table_info(mails)") if r[1] != "spot_id"]
+    conn.execute(TABLE_DDL["mails"].format(name="mails_new"))
+    cols = ", ".join(mail_cols)
+    conn.execute(f"INSERT INTO mails_new ({cols}, production_id) SELECT {cols},"
+                 f" (SELECT production_id FROM spot_map WHERE spot_id = mails.spot_id) FROM mails")
+    conn.execute("DROP TABLE mails")
+    conn.execute("ALTER TABLE mails_new RENAME TO mails")
+
+
+def _migrate_spots_into_productions(conn: sqlite3.Connection) -> None:
+    """v1.4 : le « spot » et la « production » ne font plus qu'un.
+
+    Chaque spot est fusionné dans sa fiche de production (qui garde toutes ses propriétés : étapes, voix off,
+    historique…). Un spot sans fiche devient une production « Prêt antenne » ; un deuxième spot rattaché à la
+    même fiche devient une copie de cette fiche. Programmation, historique de diffusion et courriers liés
+    suivent."""
+    from datetime import date, timedelta
+
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    conn.isolation_level = None
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN")
+    try:
+        old_prod_cols = [r[1] for r in conn.execute("PRAGMA table_info(productions)")]
+        _rebuild(conn, "productions", old_prod_cols)
+        _rebuild(conn, "slots", [r[1] for r in conn.execute("PRAGMA table_info(slots)")])
+        if "production_voiceovers" in tables:
+            _rebuild(conn, "production_voiceovers",
+                     [r[1] for r in conn.execute("PRAGMA table_info(production_voiceovers)")])
+        else:
+            conn.execute(TABLE_DDL["production_voiceovers"].format(name="production_voiceovers"))
+
+        spots = rows(conn.execute("SELECT s.*, c.client_id FROM spots s JOIN campaigns c ON c.id = s.campaign_id"
+                                  " ORDER BY s.id"))
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        mapping: dict[int, int] = {}
+        merged: set[int] = set()
+        for sp in spots:
+            start, end = sp["start_date"], sp["end_date"]
+            if sp["status"] == "TERMINE" and end and end > yesterday:  # diffusion arrêtée à la main
+                end = yesterday
+                if start and start > end:
+                    start = end = None
+            diff = (sp["reference"], sp["duration_sec"], start, end, sp["active_days"], sp["notes"])
+            pid = sp["production_id"]
+            if pid and pid not in merged and conn.execute("SELECT 1 FROM productions WHERE id = ?", (pid,)).fetchone():
+                conn.execute("UPDATE productions SET reference=?, duration_sec=?, start_date=?, end_date=?, active_days=?,"
+                             " diffusion_notes=?, campaign_id=COALESCE(campaign_id, ?) WHERE id=?",
+                             (*diff, sp["campaign_id"], pid))
+                merged.add(pid)
+                mapping[sp["id"]] = pid
+                continue
+            src = one(conn, "SELECT * FROM productions WHERE id = ?", (pid,)) if pid else None
+            stage = src["stage"] if src else ("BRIEF" if sp["status"] == "EN_PRODUCTION" else "PRET")
+            cur = conn.execute(
+                "INSERT INTO productions(client_id, campaign_id, title, media, format, responsible, deadline, stage, brief,"
+                " deliverables, notes, reference, duration_sec, start_date, end_date, active_days, diffusion_notes, archived,"
+                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (sp["client_id"], sp["campaign_id"], sp["title"], sp["media"], src["format"] if src else "",
+                 src["responsible"] if src else "", src["deadline"] if src else None, stage,
+                 src["brief"] if src else "", src["deliverables"] if src else "", src["notes"] if src else "",
+                 *diff, sp["archived"], sp["created_at"]))
+            new_id = cur.lastrowid
+            if src:
+                conn.execute("INSERT INTO production_voiceovers(production_id, lang, required, recorded, recorded_at,"
+                             " recorded_by) SELECT ?, lang, required, recorded, recorded_at, recorded_by"
+                             " FROM production_voiceovers WHERE production_id = ?", (new_id, pid))
+            conn.execute("INSERT INTO production_history(production_id, from_stage, to_stage, comment) VALUES (?,NULL,?,?)",
+                         (new_id, stage, "Fiche créée à partir de l'ancien spot " + (sp["reference"] or f"n° {sp['id']}")
+                          + (f" (copie de la production « {src['title']} »)" if src else "")))
+            mapping[sp["id"]] = new_id
+            merged.add(new_id)
+
+        conn.execute("CREATE TEMP TABLE spot_map (spot_id INTEGER PRIMARY KEY, production_id INTEGER)")
+        conn.executemany("INSERT INTO spot_map VALUES (?,?)", list(mapping.items()))
+        # programmation (créneaux)
+        conn.execute(TABLE_DDL["placements"].format(name="placements_new"))
+        conn.execute("INSERT OR IGNORE INTO placements_new(production_id, slot_id, passages_per_day)"
+                     " SELECT m.production_id, p.slot_id, p.passages_per_day FROM placements p"
+                     " JOIN spot_map m ON m.spot_id = p.spot_id")
+        conn.execute("DROP TABLE placements")
+        conn.execute("ALTER TABLE placements_new RENAME TO placements")
+        # courriers liés à un spot → liés à la production
+        if "mails" in tables:
+            _remap_mails(conn)
+        # historique de diffusion (un spot supprimé avant la migration n'a plus de fiche : 0)
+        if "diffusion_log" in tables:
+            conn.execute("DROP INDEX IF EXISTS idx_difflog_spot")
+            conn.execute("ALTER TABLE diffusion_log RENAME COLUMN spot_id TO production_id")
+            conn.execute("UPDATE diffusion_log SET production_id = COALESCE("
+                         "(SELECT production_id FROM spot_map WHERE spot_id = diffusion_log.production_id), 0)")
+        conn.execute("DROP TABLE spots")
+        conn.execute("DROP TABLE spot_map")
+        if "audit_log" in tables:
+            conn.execute("INSERT INTO audit_log(username, action, entity, details) VALUES ('système', 'migration',"
+                         " 'base', ?)", (f"v1.4 : {len(spots)} spot(s) fusionné(s) dans les productions",))
+        bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if bad:
+            raise RuntimeError(f"Migration v1.4 : références incohérentes {bad[:5]}")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.isolation_level = ""
 
 
 def _assign_colors(conn: sqlite3.Connection) -> None:
