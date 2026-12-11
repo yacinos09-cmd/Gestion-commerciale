@@ -107,6 +107,12 @@ class DiffusionIn(BaseModel):
     active_days: str = Field(default="1111111", pattern=r"^[01]{7}$")
     diffusion_notes: str = Field(default="", max_length=2000)
     placements: list[PlacementIn] = []
+    # Répétition : '' = tous les jours de la période ; MENSUEL = chaque mois du jour recur_from au jour recur_to ;
+    # EVENEMENT = seulement pendant les occurrences de l'événement annuel recur_event_id (Ramadan, fête nationale…)
+    recur_kind: Literal["", "MENSUEL", "EVENEMENT"] = ""
+    recur_from: Optional[int] = Field(default=None, ge=1, le=31)
+    recur_to: Optional[int] = Field(default=None, ge=1, le=31)
+    recur_event_id: Optional[int] = None
 
     @model_validator(mode="after")
     def check_dates(self) -> "DiffusionIn":
@@ -119,6 +125,14 @@ class DiffusionIn(BaseModel):
         ids = [p.slot_id for p in self.placements]
         if len(ids) != len(set(ids)):
             raise ValueError("Un même créneau est programmé deux fois pour cette production")
+        if self.recur_kind == "MENSUEL" and (not self.recur_from or not self.recur_to):
+            raise ValueError("Diffusion mensuelle : indiquez le premier et le dernier jour du mois (ex. du 15 au 20)")
+        if self.recur_kind == "EVENEMENT" and not self.recur_event_id:
+            raise ValueError("Choisissez l'événement annuel pendant lequel la production doit passer")
+        if self.recur_kind != "MENSUEL":
+            self.recur_from = self.recur_to = None
+        if self.recur_kind != "EVENEMENT":
+            self.recur_event_id = None
         return self
 
 

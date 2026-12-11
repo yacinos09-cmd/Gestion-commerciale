@@ -156,7 +156,11 @@ def list_events(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(
     ref = logic.today()
     occ = events.occurrences(conn, date(ref.year - 1, 1, 1), date(ref.year + 2, 12, 31), include_inactive=True)
     out = []
+    linked = {r[0]: r[1] for r in conn.execute(
+        "SELECT recur_event_id, COUNT(*) FROM productions WHERE recur_kind = 'EVENEMENT' AND archived = 0"
+        " AND end_date >= ? GROUP BY recur_event_id", (ref.isoformat(),))}
     for ev in rows(conn.execute("SELECT * FROM annual_events ORDER BY kind, month, day")):
+        ev["productions"] = linked.get(ev["id"], 0)
         mine = [o for o in occ if o["event_id"] == ev["id"]]
         ev["next"] = next((o for o in mine if o["end"] >= ref.isoformat()), None)
         ev["occurrences"] = [o for o in mine if o["end"] >= date(ref.year - 1, 1, 1).isoformat()]
@@ -194,6 +198,7 @@ def create_event(data: EventIn, user: dict = Depends(CAN_EVENTS), conn: sqlite3.
 def update_event(event_id: int, data: EventIn, user: dict = Depends(CAN_EVENTS),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     old = _event(conn, event_id)
+    logic.freeze_history(conn)  # les productions diffusées pendant l'événement : le passé reste tel quel
     conn.execute("UPDATE annual_events SET name=?, kind=?, month=?, day=?, duration_days=?, notice_days=?, color=?,"
                  " active=?, notes=? WHERE id=?",
                  (data.name.strip(), data.kind, data.month, data.day, data.duration_days, data.notice_days, data.color,
@@ -208,6 +213,12 @@ def update_event(event_id: int, data: EventIn, user: dict = Depends(CAN_EVENTS),
 def delete_event(event_id: int, user: dict = Depends(CAN_EVENTS),
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, bool]:
     ev = _event(conn, event_id)
+    used = conn.execute("SELECT COUNT(*) FROM productions WHERE recur_kind = 'EVENEMENT' AND recur_event_id = ?"
+                        " AND archived = 0 AND end_date >= ?", (event_id, logic.today().isoformat())).fetchone()[0]
+    if used:
+        raise HTTPException(409, f"{used} production(s) sont programmées pendant cet événement : modifiez leur diffusion"
+                                 " ou désactivez l'événement au lieu de le supprimer")
+    logic.freeze_history(conn)
     conn.execute("DELETE FROM annual_events WHERE id = ?", (event_id,))
     _done_ev(conn, user, "suppression", event_id, ev["name"])
     return {"ok": True}
@@ -218,6 +229,7 @@ def set_override(event_id: int, data: EventOverrideIn, user: dict = Depends(CAN_
                  conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     """Corrige la date d'une année (ex. Ramadan annoncé un jour plus tard que la date calculée)."""
     ev = _event(conn, event_id)
+    logic.freeze_history(conn)
     label = f"{ev['name']} {data.occ_year}{' H' if ev['kind'] == 'HIJRI' else ''}"
     if data.start_date is None:
         conn.execute("DELETE FROM event_overrides WHERE event_id = ? AND occ_year = ?", (event_id, data.occ_year))

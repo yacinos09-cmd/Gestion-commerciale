@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "RégieMédia"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 
 def _base_dir() -> Path:
