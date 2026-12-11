@@ -1,0 +1,36 @@
+/* RégieMédia — module « Contrats annuels » */
+.ct-panel { margin-bottom: 16px; border-color: #fcd34d; }
+.ct-panel .panel-head { background: #fffbeb; border-radius: var(--radius) var(--radius) 0 0; }
+.ct-list { display: flex; flex-direction: column; }
+.ct-alert { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 16px;
+  border-bottom: 1px solid var(--line); }
+.ct-alert:last-child { border-bottom: 0; }
+.ct-count { display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 10px; padding: 8px 4px;
+  background: var(--warn-soft); color: #b45309; line-height: 1.1; text-align: center; }
+.ct-count b { font-size: 21px; }
+.ct-count span { font-size: 11px; font-weight: 600; }
+.ct-alert.critical .ct-count, .ct-alert.today .ct-count { background: var(--crit-soft); color: var(--crit); }
+.ct-alert.expired .ct-count { background: var(--bad); color: #fff; }
+.ct-alert.expired .ct-count b { font-size: 15px; }
+.ct-title { font-weight: 700; font-size: 14.5px; }
+.ct-title a { color: var(--ink); }
+.ct-msg { margin-top: 2px; }
+.ct-how { margin-top: 4px; display: flex; gap: 10px; flex-wrap: wrap; }
+.ct-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.ct-bar { height: 7px; min-width: 90px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.ct-bar span { display: block; height: 100%; background: var(--ok); }
+.ct-bar.warning span { background: var(--warn); }
+.ct-bar.critical span, .ct-bar.today span { background: var(--crit); }
+.ct-bar.expired span { background: var(--bad); }
+.ct-bar.done span, .ct-bar.none span { background: #94a3b8; }
+.ct-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+@media (max-width: 860px) {
+  .ct-alert { grid-template-columns: 74px minmax(0, 1fr); padding: 12px; }
+  .ct-actions { grid-column: 1 / -1; justify-content: stretch; }
+  .ct-actions .btn { flex: 1 1 auto; justify-content: center; }
+}
+@media print { .ct-actions { display: none; } }
+@media (min-width: 861px) { .kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } }
+/* fiche client sur téléphone : les tableaux défilent dans leur cadre au lieu d'élargir la page */
+.detail-grid > * { min-width: 0; }
+.tabs { overflow-x: auto; }

@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request
 
-from . import config, db
+from . import config, contracts, db
 from .realtime import hub
 from .routes_admin import router as admin_router
 from .routes_business import router as business_router
@@ -21,6 +21,7 @@ from .security import user_from_token
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    contracts.ensure_schema()
     try:
         db.daily_backup()
     except Exception as exc:  # une sauvegarde ratée ne doit pas bloquer le démarrage
@@ -35,6 +36,7 @@ app.include_router(business_router)
 app.include_router(prospection_router)
 app.include_router(mail_router)
 app.include_router(reference_router)
+app.include_router(contracts.router)
 
 
 @app.exception_handler(ValueError)

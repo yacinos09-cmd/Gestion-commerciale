@@ -49,10 +49,11 @@ def main() -> None:
     # Les imports viennent après la lecture de --data pour que la configuration en tienne compte.
     import uvicorn
 
-    from app import config, db
+    from app import config, contracts, db
     from app.main import app
 
     db.init_db()
+    contracts.ensure_schema()
     if args.reset_admin:
         from app.security import hash_password
         with db.session() as conn:
@@ -66,6 +67,7 @@ def main() -> None:
     if args.demo:
         from app.demo import seed_demo
         if seed_demo():
+            contracts.seed_demo()
             print("Données de démonstration ajoutées (utilisateurs regie / prod / direction, mot de passe demo123).")
 
     line = "=" * 64
