@@ -700,3 +700,47 @@ def test_migration_from_v13(tmp_path):
         db.init_db()
     finally:
         cfg.DB_PATH = saved
+
+
+def test_recurring_diffusion_monthly_and_event(client, admin):
+    from app import logic
+    assert logic._in_month_window(date(2027, 2, 28), 25, 31)       # 31 → dernier jour de février
+    assert logic._in_month_window(date(2027, 3, 3), 25, 5)          # à cheval sur deux mois
+    assert not logic._in_month_window(date(2027, 3, 10), 25, 5)
+    slots = client.get("/api/slots", headers=admin).json()
+    tv = next(s for s in slots if s["media"] == "TV")
+    cl = client.post("/api/clients", headers=admin, json={"name": "Client mensuel"}).json()
+    p = make_prod(client, admin, cl["id"], None, title="Vidéo mensuelle")
+    url = f"/api/productions/{p['id']}/diffusion"
+    start, end = date.today().replace(day=1), date.today().replace(day=1) + timedelta(days=95)
+    base = {"start_date": start.isoformat(), "end_date": end.isoformat(), "placements": [{"slot_id": tv["id"]}]}
+    # mensuelle sans jours : refusé
+    assert client.put(url, headers=admin, json={**base, "recur_kind": "MENSUEL"}).status_code == 422
+    r = client.put(url, headers=admin, json={**base, "recur_kind": "MENSUEL", "recur_from": 15, "recur_to": 20})
+    assert r.status_code == 200, r.text
+    pr = r.json()
+    assert pr["recur"]["label"] == "Chaque mois, du 15 au 20" and pr["recur"]["days"] >= 18
+    plan = client.get(f"/api/planning?start={start}&end={end}", headers=admin).json()
+    days = sorted({e["date"] for e in plan["entries"] if any(i["production_id"] == p["id"] for i in e["items"])})
+    assert days and all(15 <= int(x[8:]) <= 20 for x in days)
+    assert all(x >= date.today().isoformat() for x in days)  # jours passés : historique figé, rien d'ajouté à tort
+
+    # pendant un événement annuel : seulement les jours de l'événement
+    t = date.today() + timedelta(days=10)
+    ev = client.post("/api/events", headers=admin, json={"name": "Foire annuelle", "month": t.month, "day": t.day,
+                                                          "duration_days": 3, "notice_days": 30}).json()
+    r = client.put(url, headers=admin, json={**base, "end_date": d(60), "recur_kind": "EVENEMENT",
+                                            "recur_event_id": ev["id"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["recur"]["days"] == 3 and r.json()["recur"]["next"] == t.isoformat()
+    plan = client.get(f"/api/planning?start={d(0)}&end={d(30)}", headers=admin).json()
+    days = sorted({e["date"] for e in plan["entries"] if any(i["production_id"] == p["id"] for i in e["items"])})
+    assert days == [(t + timedelta(days=i)).isoformat() for i in range(3)]
+    evs = client.get("/api/events", headers=admin).json()
+    assert next(e for e in evs if e["id"] == ev["id"])["productions"] == 1
+    # événement utilisé : suppression refusée
+    assert client.delete(f"/api/events/{ev['id']}", headers=admin).status_code == 409
+    # événement hors période : erreur signalée
+    r = client.put(url, headers=admin, json={**base, "start_date": d(20), "end_date": d(25), "recur_kind": "EVENEMENT",
+                                            "recur_event_id": ev["id"]})
+    assert any("ne tombe jamais" in i["msg"] for i in r.json()["issues"])
