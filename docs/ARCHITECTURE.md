@@ -38,79 +38,86 @@
 ```
 users ──< sessions
 users ──< audit_log
-clients ──< campaigns ──< spots >── productions
+clients ──< campaigns ──< productions (campagne facultative)
 clients ──< productions ──< production_history
-spots ──< placements >── slots
+productions ──< placements >── slots      (programmation à l'antenne)
 productions ──< production_voiceovers   (une ligne par langue)
 users (commercial) ──< prospect_visits >── clients (facultatif : prospect)
 mails ──< mail_files      (pages scannées, rangées dans data/courrier/AAAA/MM/JJ/REF/)
 mails ──< mail_history    (progression du traitement)
-mails >── clients, campaigns, spots (liens facultatifs), users (personne chargée du suivi)
-diffusion_days ──< diffusion_log   (historique figé du planning : jour × écran × spot)
+mails >── clients, campaigns, productions (liens facultatifs), users (personne chargée du suivi)
+diffusion_days ──< diffusion_log   (historique figé du planning : jour × écran × production)
 prospect_visits ──< visit_history  (reports, annulations, comptes rendus successifs)
+ref_items          (listes de référence : supports, slot_categories, formats, voice_langs, job_titles)
+users >── ref_items (job_titles)
+annual_events ──< event_overrides  (dates corrigées par année)
 settings (clé/valeur)
 ```
 
 | Table | Champs clés |
 |---|---|
-| `users` | id, username (unique), full_name, password_hash, role (`admin`, `commercial`, `production`, `lecture`), active, must_change_password, color (couleur du commercial) |
+| `users` | id, username (unique), full_name, password_hash, role (profil : `admin`, `commercial`, `production`, `lecture`), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
 | `sessions` | token_hash (PK), user_id → users, created_at, expires_at |
 | `clients` | id, name, contact_name, email, phone, sector, address, notes, archived |
 | `campaigns` | id, client_id → clients, name, description, start_date, end_date, budget, archived |
-| `productions` | id, client_id → clients, campaign_id → campaigns, title, media (`TV`/`RADIO`), format, responsible, deadline, stage (`BRIEF` → `TOURNAGE` → `MONTAGE` → `VALIDATION` → `PRET`), brief, deliverables, notes, archived |
+| `productions` | id, client_id → clients, campaign_id → campaigns, title, media (code d'un support), format, duration_sec, reference, responsible, deadline, stage (`BRIEF` → `TOURNAGE` → `MONTAGE` → `VALIDATION` → `PRET`), brief, deliverables, notes, **diffusion** : start_date, end_date, active_days (7 caractères, lundi→dimanche, ex. `1111100`), diffusion_notes ; archived |
 | `production_history` | id, production_id, user_id, from_stage, to_stage, comment, created_at |
-| `slots` (créneaux / écrans) | id, media, category (`AVANT_JT`, `APRES_JT`, `PROGRAMME`, `RADIO`), name, start_time, end_time, capacity_sec, active, sort_order |
-| `spots` | id, campaign_id → campaigns, production_id → productions (facultatif), media, reference, title, duration_sec, status (`EN_PRODUCTION`, `VALIDE`, `EN_COURS`, `TERMINE`), start_date, end_date, active_days (7 caractères, lundi→dimanche, ex. `1111100`), notes, archived |
-| `placements` | id, spot_id → spots, slot_id → slots, passages_per_day — **unique (spot, créneau)** |
-| `production_voiceovers` | production_id, lang (`AF` afar, `FR`, `AR`, `SO` somali, `EN`), required, recorded, recorded_at, recorded_by |
+| `slots` (créneaux / écrans) | id, media (code support), category (code de position : `AVANT_JT`, `APRES_JT`, `PROGRAMME`, `RADIO`…), name, start_time, end_time, capacity_sec, active, sort_order |
+| `placements` | id, production_id → productions, slot_id → slots, passages_per_day — **unique (production, créneau)** |
+| `production_voiceovers` | production_id, lang (code de langue : `AF` afar, `FR`, `AR`, `SO` somali, `EN`…), required, recorded, recorded_at, recorded_by |
 | `prospect_visits` | id, user_id → users (commercial), client_id → clients ou prospect_name, contact_name, phone, visit_date, visit_time, location, objective, status (`PREVUE`, `REALISEE`, `ANNULEE`), result (`BON`, `PROMESSE`, `MAUVAIS`), summary, next_step, follow_up_date |
-| `mails` | id, reference (`CR-AAAA-NNNN`), received_date, sender, client_id, subject, description, notes, source_type (`SCAN` / `TEXTE`), text_content, priority (`NORMALE` / `URGENTE`), stage (`RECU` → `ATTRIBUE` → `EN_COURS` → `ATTENTE` → `TRAITE`), assignee_id → users, due_date, campaign_id, spot_id, folder, created_by, archived, archived_at, archived_by |
+| `mails` | id, reference (`CR-AAAA-NNNN`), received_date, sender, client_id, subject, description, notes, source_type (`SCAN` / `TEXTE`), text_content, priority (`NORMALE` / `URGENTE`), stage (`RECU` → `ATTRIBUE` → `EN_COURS` → `ATTENTE` → `TRAITE`), assignee_id → users, due_date, campaign_id, production_id, folder, created_by, archived, archived_at, archived_by |
 | `mail_files` | id, mail_id, path (relatif au dossier courrier), original_name, mime, size, uploaded_by |
 | `mail_history` | id, mail_id, user_id, from_stage, to_stage, comment, created_at |
-| `diffusion_log` | day, slot_id + copie du créneau (nom, support, horaire, capacité), spot_id + copie du spot (titre, référence, client, campagne, durée), passages, statut — une ligne par jour passé, écran et spot |
+| `diffusion_log` | day, slot_id + copie du créneau (nom, support, horaire, capacité), production_id + copie de la production (titre, référence, client, campagne, durée), passages, statut — une ligne par jour passé, écran et production |
 | `diffusion_days` | day (jours déjà figés), frozen_at |
 | `visit_history` | id, visit_id, user_id, action, details, created_at |
+| `ref_items` | id, kind (`supports`, `slot_categories`, `formats`, `voice_langs`, `job_titles`), code (stable, sert de clé), name (modifiable), parent (support d'une position d'écran), duration_sec (format), color (support), sort_order, active |
+| `annual_events` | id, name, kind (`FIXE` grégorien / `HIJRI`), month, day, duration_days, notice_days (préavis de notification), color, active, notes |
+| `event_overrides` | event_id, occ_year (année grégorienne ou hégirienne), start_date corrigée, note, updated_by |
 | `audit_log` | id, user_id, action, entity, entity_id, details, created_at |
 | `settings` | key, value (nom de la station, seuils d'alerte) |
 
 **Règles calculées par le serveur**
 
-- *Statut effectif d'un spot* : `TERMINE` si la date de fin est passée ; `EN_COURS` si validé et dans sa période ; sinon le statut saisi.
+- *Statut de diffusion d'une production* (calculé) : `NON_PROGRAMMEE` sans période ; `TERMINEE` si la date de fin est passée ; `EN_PRODUCTION` si programmée mais pas à l'étape « Prêt antenne » ; `PROGRAMMEE` si prête et pas encore commencée ; `A_L_ANTENNE` sinon. « Prêt antenne » = bon à diffuser.
+- *Événements annuels* : les fêtes hégiriennes sont calculées avec le calendrier hégirien arithmétique (cycle de 30 ans) ; une correction par année (`event_overrides`) remplace la date calculée. Une notification apparaît quand l'événement entre dans son préavis (`notice_days`, ex. 30 ou 60 jours) ou est en cours.
+- *Listes de référence* : un élément utilisé ne peut pas être supprimé (on le désactive) ; renommer un format met à jour les productions ; le code d'un support ne change jamais.
 - *Alerte de sortie d'antenne* : `expire`, `aujourd'hui`, `≤ 3 j`, `≤ 7 j`, `ok` selon `end_date − aujourd'hui`.
 - *Retard de production* : échéance dépassée et étape ≠ `PRET`, ou échéance ≤ 3 jours.
 - *Voix off* : une production en « Prêt antenne » avec des voix off prévues mais non enregistrées déclenche une confirmation.
 - *Prospection* : un rendez-vous passé sans compte rendu apparaît « Compte rendu à saisir » ; seul le commercial concerné (ou un administrateur) peut le compléter.
 - *Courrier* : un courrier attribué passe automatiquement à l'étape « Attribué » et la personne reçoit une notification en temps réel ; échéance dépassée = « en retard ». Changer la date de réception déplace le dossier des scans pour respecter le rangement par date. Les photos prises au téléphone sont réduites (≈ 2200 px, JPEG) avant l'envoi pour rester légères sur le Wi-Fi.
-- *Historique du planning de diffusion* : à chaque consultation du planning et avant toute modification d'un spot ou d'un créneau, les jours passés pas encore figés sont recopiés dans `diffusion_log` (noms compris). Les jours passés s'affichent ensuite depuis cet historique, les jours à venir sont calculés en direct. Un spot saisi après coup avec des dates passées est ajouté à l'historique ; l'administrateur peut recalculer une période passée (`POST /api/planning/history/rebuild`).
+- *Historique du planning de diffusion* : à chaque consultation du planning et avant toute modification d'une production (fiche, étape, diffusion, archivage, suppression) ou d'un créneau, les jours passés pas encore figés sont recopiés dans `diffusion_log` (noms compris). Les jours passés s'affichent ensuite depuis cet historique, les jours à venir sont calculés en direct. Une programmation saisie après coup avec des dates passées est ajoutée à l'historique ; l'administrateur peut recalculer une période passée (`POST /api/planning/history/rebuild`).
 - *Historique de prospection* : chaque création, déplacement, annulation, changement de commercial ou correction de compte rendu est noté dans `visit_history` (l'ancien compte rendu y est conservé). Un rendez-vous passé, annulé ou avec compte rendu ne peut pas être supprimé, sauf par un administrateur.
 - *Archives du courrier* : un courrier n'est archivé qu'une fois « Traité » (l'administrateur peut tout archiver) ; il reste consultable, cherchable et ses fichiers restent dans leur dossier daté. L'explorateur `/api/mails/browse` et `/api/mails/raw` lisent le dossier courrier sans jamais en sortir ; la corbeille n'est visible que par l'administrateur.
-- *Contrôles du planning* : période invalide (fin < début), spot programmé mais non validé, production liée pas prête à antenne, support du spot ≠ support du créneau, dépassement de la capacité d'un écran (secondes cumulées par jour).
+- *Contrôles du planning* : période invalide (fin < début), production programmée mais pas « Prêt antenne », support de la production ≠ support de l'écran, dépassement de la capacité d'un écran (secondes cumulées par jour).
 
-## 3. Rôles et droits (RBAC)
+## 3. Fonctions et droits
 
-| Action | Admin | Commercial | Production | Lecture |
-|---|:-:|:-:|:-:|:-:|
-| Tableau de bord, planning, consultations | ✔ | ✔ | ✔ | ✔ |
-| Clients, campagnes, spots, programmation | ✔ | ✔ | – | – |
-| Créer une fiche de production | ✔ | ✔ | ✔ | – |
-| Avancer les étapes, brief, livrables | ✔ | ✔ | ✔ | – |
-| Cocher les voix off enregistrées | ✔ | ✔ | ✔ | – |
-| Planifier ses rendez-vous de prospection et saisir ses comptes rendus | ✔ (pour tous) | ✔ (les siens) | – | – |
-| Consulter le planning de prospection | ✔ | ✔ | ✔ | ✔ |
-| Enregistrer un courrier, ajouter des scans, faire avancer son traitement | ✔ | ✔ | ✔ | – |
-| Consulter et rechercher le courrier (archives et dossier compris) | ✔ | ✔ | ✔ | ✔ |
-| Archiver un courrier traité / le sortir des archives | ✔ | ✔ | ✔ | – |
-| Recalculer l'historique du planning de diffusion | ✔ | – | – | – |
-| Archiver / supprimer | ✔ | – | – | – |
-| Utilisateurs, créneaux, paramètres, sauvegardes, journal | ✔ | – | – | – |
+Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (intitulé de poste, liste modifiable) et **coche ses droits** un par un. Le profil ne fait que proposer des droits par défaut ; le serveur contrôle le droit à chaque action (`require_perm`).
+
+| Droit (`permissions`) | Ce qu'il autorise | Défaut Commercial | Défaut Production |
+|---|---|:-:|:-:|
+| `clients` | créer / modifier clients et campagnes | ✔ | – |
+| `productions` | créer / modifier les productions, étapes, voix off | ✔ | ✔ |
+| `diffusion` | programmer la diffusion (période, jours, écrans), l'arrêter | ✔ | – |
+| `prospection` | avoir un planning de prospection, gérer ses rendez-vous et comptes rendus | ✔ | – |
+| `courrier` | enregistrer, traiter et archiver le courrier arrivé | ✔ | ✔ |
+| `evenements` | gérer les événements annuels et corriger leurs dates | – | – |
+
+- **Administrateur** : tous les droits, plus utilisateurs, listes de référence, créneaux, paramètres, sauvegardes, journal, archivage / suppression, recalcul de l'historique du planning.
+- **Lecture seule / Direction** : consultation de tout, aucun droit de modification.
+- Tout le monde consulte le tableau de bord, les plannings, les productions, le courrier et les événements.
 
 ## 4. Plan d'action
 
-1. **MVP (cette version)** — authentification et rôles, clients, campagnes, spots TV/Radio, créneaux (Avant JT, Après JT, Dans les programmes, tranches radio), productions avec étapes, tableau de bord avec alertes, planning jour/semaine/mois, détection des incohérences, temps réel, sauvegardes automatiques, exécutables Windows/macOS.
+1. **MVP (v1.0)** — authentification et rôles, clients, campagnes, spots TV/Radio, créneaux (Avant JT, Après JT, Dans les programmes, tranches radio), productions avec étapes, tableau de bord avec alertes, planning jour/semaine/mois, détection des incohérences, temps réel, sauvegardes automatiques, exécutables Windows/macOS.
 2. **V1.1 (livrée)** — planning de prospection avec comptes rendus et code couleur, couleur par commercial, suivi des voix off en 5 langues, impression des plannings.
-3. **V1.2 (livrée)** — gestion du courrier arrivé (scan au téléphone ou texte collé, rangement par date, suivi, liens campagne/spot), interface utilisable sur téléphone.
+3. **V1.2 (livrée)** — gestion du courrier arrivé (scan au téléphone ou texte collé, rangement par date, suivi, liens campagne/production), interface utilisable sur téléphone.
 4. **V1.3 (livrée)** — archives du courrier consultables (liste, recherche, explorateur du dossier courrier), historique figé du planning de diffusion, historique complet du planning de prospection.
-5. **V1.4** — journal de diffusion réelle (spot diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-6. **V1.5** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-7. **V1.6** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-8. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+5. **V1.4 (livrée)** — fusion spot / production (la production porte sa programmation à l'antenne), événements annuels (dates fixes et calendrier hégirien, corrections, notifications 1 à 2 mois avant), fonctions et droits par personne modifiables par l'administrateur, listes de référence (supports, positions d'écran, formats, langues, intitulés de poste). Les bases existantes sont converties automatiquement au premier démarrage (chaque spot rejoint sa production ou en devient une).
+6. **V1.5** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+7. **V1.6** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+8. **V1.7** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+9. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
