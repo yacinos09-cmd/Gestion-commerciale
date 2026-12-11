@@ -19,13 +19,18 @@ def seed_demo() -> bool:
         def d(n: int) -> str:
             return (t + timedelta(days=n)).isoformat()
 
-        users = [("regie", "Sarah Commerciale", "commercial"), ("ahmed", "Ahmed Daoud", "commercial"),
-                 ("fatouma", "Fatouma Ibrahim", "commercial"), ("prod", "Karim Monteur", "production"),
-                 ("direction", "Directeur Général", "lecture")]
+        jobs = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM ref_items WHERE kind = 'job_titles'")}
+        users = [("regie", "Sarah Commerciale", "commercial", "Chef de publicité", None),
+                 ("ahmed", "Ahmed Daoud", "commercial", "Commercial terrain", "clients,prospection,courrier"),
+                 ("fatouma", "Fatouma Ibrahim", "commercial", "Commercial terrain", "clients,prospection,courrier"),
+                 ("prod", "Karim Monteur", "production", "Réalisateur / monteur", None),
+                 ("direction", "Directeur Général", "lecture", "Direction", None)]
         used = {r[0] for r in conn.execute("SELECT color FROM users")}
-        for u, n, r in users:
-            conn.execute("INSERT OR IGNORE INTO users(username, full_name, password_hash, role, color) VALUES (?,?,?,?,?)",
-                         (u, n, hash_password("demo123"), r, db.next_color(used)))
+        for u, n, r, job, perms in users:
+            conn.execute("INSERT OR IGNORE INTO users(username, full_name, password_hash, role, color, job_title_id,"
+                         " permissions) VALUES (?,?,?,?,?,?,?)",
+                         (u, n, hash_password("demo123"), r, db.next_color(used), jobs.get(job),
+                          perms if perms is not None else ",".join(config.ROLE_DEFAULT_PERMISSIONS[r])))
         uid = {r["username"]: r["id"] for r in conn.execute("SELECT id, username FROM users")}
 
         clients = [
@@ -52,49 +57,42 @@ def seed_demo() -> bool:
             cur = conn.execute("INSERT INTO campaigns(client_id, name, start_date, end_date) VALUES (?,?,?,?)", c)
             kids.append(cur.lastrowid)
 
+        slot = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM slots")}
         prods = [
-            (cids[0], kids[0], "Spot TV Crédit Habitat 30s", "TV", "30s", "Karim", d(-12), "PRET"),
-            (cids[1], kids[1], "Jingle radio 5G", "RADIO", "20s", "Studio B", d(-8), "PRET"),
-            (cids[2], kids[2], "Spot Noël 45s", "TV", "45s", "Karim", d(2), "MONTAGE"),
-            (cids[4], kids[4], "Spot vaccination TV", "TV", "30s", "Équipe réalisation", d(-1), "TOURNAGE"),
-            (cids[4], kids[4], "Message radio vaccination", "RADIO", "30s", "Studio A", d(6), "BRIEF"),
-            (cids[3], kids[3], "Habillage radio Eau Pure", "RADIO", "15s", "Studio A", d(10), "VALIDATION"),
+            # client, campagne, titre, support, format, responsable, échéance, étape, réf., durée,
+            # début et fin de diffusion, jours, écrans (passages / jour)
+            (cids[0], kids[0], "Crédit Habitat — 30s", "TV", "Spot 30 s", "Karim", d(-35), "PRET", "BH-TV-01", 30,
+             d(-30), d(30), "1111111", [("Avant JT 20h", 1), ("Après JT 13h", 1)]),
+            (cids[1], kids[1], "5G Illimité — 30s", "TV", "Spot 30 s", "Karim", d(-25), "PRET", "TM-TV-01", 30,
+             d(-20), d(5), "1111111", [("Avant JT 20h", 2), ("Coupure prime time", 2)]),
+            (cids[1], kids[1], "5G Illimité — jingle radio", "RADIO", "Jingle", "Studio B", d(-24), "PRET", "TM-RD-01", 20,
+             d(-20), d(0), "1111100", [("Matinale", 3), ("Drive time", 3)]),
+            (cids[3], kids[3], "Été hydraté — 15s", "RADIO", "Spot 15 s", "Studio A", d(-65), "PRET", "EP-RD-01", 15,
+             d(-60), d(2), "1111111", [("Mi-journée", 2)]),
+            (cids[2], kids[2], "Promos Noël — 45s", "TV", "Spot 45 s", "Karim", d(2), "MONTAGE", "SM-TV-01", 45,
+             d(-2), d(20), "1111111", [("Après JT 20h", 2), ("Avant JT 20h", 2)]),
+            (cids[2], kids[2], "Promos Noël — radio", "RADIO", "Spot 30 s", "Studio A", d(-12), "PRET", "SM-RD-01", 30,
+             d(-10), d(20), "0000011", [("Matinale", 2), ("Soirée", 1)]),
+            (cids[4], kids[4], "Vaccination — spot TV", "TV", "Spot 30 s", "Équipe réalisation", d(-1), "TOURNAGE",
+             "MS-TV-01", 30, d(5), d(60), "1111111", [("Avant JT 13h", 1)]),
+            (cids[4], kids[4], "Vaccination — message radio", "RADIO", "Spot 30 s", "Studio A", d(6), "BRIEF", "MS-RD-01",
+             30, None, None, "1111111", []),
+            (cids[3], kids[3], "Habillage radio Eau Pure", "RADIO", "Jingle", "Studio A", d(10), "VALIDATION", "", 10,
+             None, None, "1111111", []),
+            (cids[0], None, "Crédit Auto — ancienne campagne", "RADIO", "Spot 30 s", "Studio A", d(-45), "PRET",
+             "BH-RD-00", 30, d(-40), d(-3), "1111111", [("Drive time", 1)]),
         ]
         pids = []
         for p in prods:
             cur = conn.execute(
                 "INSERT INTO productions(client_id, campaign_id, title, media, format, responsible, deadline, stage,"
-                " brief) VALUES (?,?,?,?,?,?,?,?, 'Brief transmis par la régie commerciale.')", p)
+                " reference, duration_sec, start_date, end_date, active_days, brief)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'Brief transmis par la régie commerciale.')", p[:13])
             pids.append(cur.lastrowid)
             conn.execute("INSERT INTO production_history(production_id, user_id, to_stage, comment) VALUES (?,1,?,?)",
                          (cur.lastrowid, p[7], "Import démo"))
-
-        slot = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM slots")}
-        spots = [
-            # campaign, prod, media, ref, title, dur, status, start, end, days, placements
-            (kids[0], pids[0], "TV", "BH-TV-01", "Crédit Habitat — 30s", 30, "EN_COURS", d(-30), d(30), "1111111",
-             [("Avant JT 20h", 1), ("Après JT 13h", 1)]),
-            (kids[1], None, "TV", "TM-TV-01", "5G Illimité — 30s", 30, "EN_COURS", d(-20), d(5), "1111111",
-             [("Avant JT 20h", 2), ("Coupure prime time", 2)]),
-            (kids[1], pids[1], "RADIO", "TM-RD-01", "5G Illimité — jingle", 20, "EN_COURS", d(-20), d(0), "1111100",
-             [("Matinale", 3), ("Drive time", 3)]),
-            (kids[3], None, "RADIO", "EP-RD-01", "Été hydraté — 15s", 15, "EN_COURS", d(-60), d(2), "1111111",
-             [("Mi-journée", 2)]),
-            (kids[2], pids[2], "TV", "SM-TV-01", "Promos Noël — 45s", 45, "VALIDE", d(-2), d(20), "1111111",
-             [("Après JT 20h", 2), ("Avant JT 20h", 2)]),
-            (kids[2], None, "RADIO", "SM-RD-01", "Promos Noël — radio", 30, "EN_COURS", d(-10), d(20), "0000011",
-             [("Matinale", 2), ("Soirée", 1)]),
-            (kids[4], pids[3], "TV", "MS-TV-01", "Vaccination — 30s", 30, "EN_PRODUCTION", d(5), d(60), "1111111",
-             [("Avant JT 13h", 1)]),
-            (kids[0], None, "RADIO", "BH-RD-00", "Crédit Auto — ancienne campagne", 30, "EN_COURS", d(-40), d(-3),
-             "1111111", [("Drive time", 1)]),
-        ]
-        for s in spots:
-            cur = conn.execute(
-                "INSERT INTO spots(campaign_id, production_id, media, reference, title, duration_sec, status, start_date,"
-                " end_date, active_days) VALUES (?,?,?,?,?,?,?,?,?,?)", s[:10])
-            for name, n in s[10]:
-                conn.execute("INSERT INTO placements(spot_id, slot_id, passages_per_day) VALUES (?,?,?)",
+            for name, n in p[13]:
+                conn.execute("INSERT INTO placements(production_id, slot_id, passages_per_day) VALUES (?,?,?)",
                              (cur.lastrowid, slot[name], n))
         # Planning de prospection : rendez-vous passés (avec compte rendu) et à venir
         visits = [
@@ -123,9 +121,9 @@ def seed_demo() -> bool:
 
         # Voix off prévues / enregistrées sur quelques productions
         vo = [(pids[0], "FR", 1, 1), (pids[0], "AR", 1, 1), (pids[0], "SO", 1, 1), (pids[0], "AF", 1, 1),
-              (pids[2], "FR", 1, 1), (pids[2], "SO", 1, 0), (pids[2], "AF", 1, 0),
-              (pids[3], "FR", 1, 0), (pids[3], "AR", 1, 0), (pids[3], "SO", 1, 0), (pids[3], "AF", 1, 0),
-              (pids[3], "EN", 1, 0)]
+              (pids[4], "FR", 1, 1), (pids[4], "SO", 1, 0), (pids[4], "AF", 1, 0),
+              (pids[6], "FR", 1, 0), (pids[6], "AR", 1, 0), (pids[6], "SO", 1, 0), (pids[6], "AF", 1, 0),
+              (pids[6], "EN", 1, 0)]
         for pid, lang, req, rec in vo:
             conn.execute("INSERT INTO production_voiceovers(production_id, lang, required, recorded, recorded_at,"
                          " recorded_by) VALUES (?,?,?,?,?,?)",
@@ -153,14 +151,16 @@ def seed_demo() -> bool:
              "Invitation pour la direction commerciale.", "SCAN", "", "NORMALE", "RECU", None, None, None),
         ]
         stages = ["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]
+        mail_prod = {"0005": pids[1], "0006": pids[6], "0004": pids[0]}
         for ref, day, sender, cl, subject, desc, src, text, prio, stage, who, due, camp in mails:
             ref = ref.format(y=day[:4])
             folder = f"{day[:4]}/{day[5:7]}/{day[8:10]}/{ref}"
             cur = conn.execute(
                 "INSERT INTO mails(reference, received_date, sender, client_id, subject, description, source_type,"
-                " text_content, priority, stage, assignee_id, due_date, campaign_id, folder, created_by)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
-                (ref, day, sender, cl, subject, desc, src, text, prio, stage, uid.get(who) if who else None, due, camp, folder))
+                " text_content, priority, stage, assignee_id, due_date, campaign_id, production_id, folder, created_by)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
+                (ref, day, sender, cl, subject, desc, src, text, prio, stage, uid.get(who) if who else None, due, camp,
+                 mail_prod.get(ref[-4:]), folder))
             mid = cur.lastrowid
             if ref.endswith(("0001", "0002", "0003")):  # anciens courriers traités : classés aux archives
                 conn.execute("UPDATE mails SET archived = 1, archived_at = ?, archived_by = 'Administrateur' WHERE id = ?",
