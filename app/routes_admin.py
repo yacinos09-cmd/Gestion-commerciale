@@ -9,10 +9,11 @@ from fastapi.responses import FileResponse
 
 from . import config, db, logic
 from .db import get_db, get_setting, one, rows
+from .routes_reference import reference_lists
 from .realtime import hub
 from .schemas import LoginIn, PasswordChangeIn, SettingsIn, SlotIn, UserIn
 from .security import (ADMIN, ANY_ROLE, audit, create_session, current_user, delete_session,
-                       hash_password, throttle, verify_password, _extract_token)
+                       hash_password, throttle, user_perms, verify_password, _extract_token)
 
 router = APIRouter(prefix="/api")
 
@@ -46,8 +47,11 @@ def logout(request: Request, conn: sqlite3.Connection = Depends(get_db)) -> dict
 
 
 @router.get("/auth/me")
-def me(user: dict = Depends(current_user)) -> dict[str, Any]:
-    return _public_user(user)
+def me(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    out = _public_user(user)
+    jt = one(conn, "SELECT name FROM ref_items WHERE id = ?", (user.get("job_title_id"),)) if user.get("job_title_id") else None
+    out["job_title"] = jt["name"] if jt else ""
+    return out
 
 
 @router.post("/auth/password")
@@ -64,8 +68,10 @@ def change_password(data: PasswordChangeIn, user: dict = Depends(current_user),
 
 
 def _public_user(u: dict[str, Any]) -> dict[str, Any]:
-    return {k: u.get(k) for k in ("id", "username", "full_name", "role", "active", "must_change_password",
-                                  "last_login", "color")}
+    out = {k: u.get(k) for k in ("id", "username", "full_name", "role", "active", "must_change_password",
+                                 "last_login", "color", "job_title_id")}
+    out["perms"] = user_perms(u)
+    return out
 
 
 # ------------------------------------------------------------------ Métadonnées
@@ -78,10 +84,13 @@ def meta(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)
         "station_name": get_setting(conn, "station_name"),
         "roles": config.ROLE_LABELS,
         "stages": [{"code": s, "label": config.STAGE_LABELS[s]} for s in config.STAGES],
-        "spot_statuses": config.SPOT_STATUS_LABELS,
-        "slot_categories": config.SLOT_CATEGORY_LABELS,
+        "diffusion_labels": config.DIFFUSION_LABELS,
         "visit_results": config.VISIT_RESULT_LABELS,
-        "voice_langs": config.VOICE_LANG_LABELS,
+        "permissions": config.PERMISSIONS,
+        "role_permissions": config.ROLE_DEFAULT_PERMISSIONS,
+        "ref_kinds": config.REF_KINDS,
+        "hijri_months": config.HIJRI_MONTHS,
+        "ref": reference_lists(conn),
         "online": hub.online(),
     }
 
@@ -90,7 +99,23 @@ def meta(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)
 
 @router.get("/users")
 def list_users(_: dict = Depends(ADMIN), conn: sqlite3.Connection = Depends(get_db)) -> list[dict[str, Any]]:
-    return [_public_user(u) for u in rows(conn.execute("SELECT * FROM users ORDER BY username"))]
+    out = []
+    for u in rows(conn.execute("SELECT u.*, j.name AS job_title FROM users u"
+                               " LEFT JOIN ref_items j ON j.id = u.job_title_id ORDER BY u.username")):
+        pu = _public_user(u)
+        pu["job_title"] = u["job_title"] or ""
+        out.append(pu)
+    return out
+
+
+def _perms_and_title(conn: sqlite3.Connection, data: UserIn) -> tuple[str, Any]:
+    if data.job_title_id and not one(conn, "SELECT id FROM ref_items WHERE id = ? AND kind = 'job_titles'",
+                                     (data.job_title_id,)):
+        raise HTTPException(422, "Intitulé de poste inconnu")
+    perms = data.permissions if data.permissions is not None else config.ROLE_DEFAULT_PERMISSIONS[data.role]
+    if data.role == "lecture" and perms:
+        raise HTTPException(422, "Un compte « Lecture seule » ne peut pas avoir de droits de modification")
+    return ",".join(p for p in config.PERMISSIONS if p in perms), data.job_title_id
 
 
 @router.post("/users", status_code=201)
@@ -100,10 +125,12 @@ def create_user(data: UserIn, user: dict = Depends(ADMIN), conn: sqlite3.Connect
     if one(conn, "SELECT id FROM users WHERE username = ? COLLATE NOCASE", (data.username,)):
         raise HTTPException(409, "Cet identifiant existe déjà")
     color = data.color or db.next_color({r[0] for r in conn.execute("SELECT color FROM users")})
+    perms, job = _perms_and_title(conn, data)
     cur = conn.execute(
-        "INSERT INTO users(username, full_name, password_hash, role, active, must_change_password, color)"
-        " VALUES (?,?,?,?,?,1,?)",
-        (data.username, data.full_name, hash_password(data.password), data.role, int(data.active), color),
+        "INSERT INTO users(username, full_name, password_hash, role, active, must_change_password, color,"
+        " permissions, job_title_id) VALUES (?,?,?,?,?,1,?,?,?)",
+        (data.username, data.full_name, hash_password(data.password), data.role, int(data.active), color,
+         perms, job),
     )
     audit(conn, user, "création", "utilisateur", cur.lastrowid, f"{data.username} ({data.role})")
     conn.commit()
@@ -124,14 +151,17 @@ def update_user(user_id: int, data: UserIn, user: dict = Depends(ADMIN),
         n = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id != ?", (user_id,)).fetchone()[0]
         if n == 0:
             raise HTTPException(400, "Impossible : il doit rester au moins un administrateur actif")
-    conn.execute("UPDATE users SET username=?, full_name=?, role=?, active=?, color=? WHERE id=?",
-                 (data.username, data.full_name, data.role, int(data.active), data.color or existing["color"], user_id))
+    perms, job = _perms_and_title(conn, data)
+    conn.execute("UPDATE users SET username=?, full_name=?, role=?, active=?, color=?, permissions=?, job_title_id=?"
+                 " WHERE id=?",
+                 (data.username, data.full_name, data.role, int(data.active), data.color or existing["color"],
+                  perms, job, user_id))
     if data.password:
         conn.execute("UPDATE users SET password_hash=?, must_change_password=1 WHERE id=?",
                      (hash_password(data.password), user_id))
     if not data.active:
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-    audit(conn, user, "modification", "utilisateur", user_id, f"{data.username} ({data.role})")
+    audit(conn, user, "modification", "utilisateur", user_id, f"{data.username} ({data.role}) droits : {perms or 'aucun'}")
     conn.commit()
     hub.notify("users", user["username"])
     return _public_user(one(conn, "SELECT * FROM users WHERE id = ?", (user_id,)) or {})
@@ -141,11 +171,23 @@ def update_user(user_id: int, data: UserIn, user: dict = Depends(ADMIN),
 
 @router.get("/slots")
 def list_slots(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)) -> list[dict[str, Any]]:
-    return rows(conn.execute("SELECT * FROM slots ORDER BY media DESC, sort_order, start_time"))
+    return rows(conn.execute("SELECT * FROM slots ORDER BY " + logic.SLOT_ORDER))
+
+
+def _check_slot(conn: sqlite3.Connection, data: SlotIn) -> None:
+    sup = one(conn, "SELECT name FROM ref_items WHERE kind = 'supports' AND code = ?", (data.media,))
+    if not sup:
+        raise HTTPException(422, f"Support inconnu : {data.media}")
+    cat = one(conn, "SELECT name, parent FROM ref_items WHERE kind = 'slot_categories' AND code = ?", (data.category,))
+    if not cat:
+        raise HTTPException(422, f"Catégorie d'écran inconnue : {data.category}")
+    if cat["parent"] and cat["parent"] != data.media:
+        raise HTTPException(422, f"La catégorie « {cat['name']} » est réservée à un autre support que « {sup['name']} »")
 
 
 @router.post("/slots", status_code=201)
 def create_slot(data: SlotIn, user: dict = Depends(ADMIN), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    _check_slot(conn, data)
     cur = conn.execute(
         "INSERT INTO slots(media, category, name, start_time, end_time, capacity_sec, active, sort_order)"
         " VALUES (?,?,?,?,?,?,?,?)",
@@ -163,6 +205,11 @@ def update_slot(slot_id: int, data: SlotIn, user: dict = Depends(ADMIN),
                 conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     if not one(conn, "SELECT id FROM slots WHERE id = ?", (slot_id,)):
         raise HTTPException(404, "Créneau introuvable")
+    _check_slot(conn, data)
+    used = one(conn, "SELECT p.title FROM placements pl JOIN productions p ON p.id = pl.production_id"
+                     " WHERE pl.slot_id = ? AND p.media != ?", (slot_id, data.media))
+    if used:
+        raise HTTPException(409, f"Écran utilisé par « {used['title']} » d'un autre support : impossible de changer son support")
     logic.freeze_history(conn)  # l'historique garde le nom et la capacité d'origine de l'écran
     conn.execute(
         "UPDATE slots SET media=?, category=?, name=?, start_time=?, end_time=?, capacity_sec=?, active=?, sort_order=?"

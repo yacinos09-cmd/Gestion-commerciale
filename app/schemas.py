@@ -7,11 +7,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 Role = Literal["admin", "commercial", "production", "lecture"]
-Media = Literal["TV", "RADIO"]
+Code = Field(min_length=1, max_length=20, pattern=r"^[A-Z0-9_]+$")  # code d'une liste de référence
 Stage = Literal["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"]
-SpotStatus = Literal["EN_PRODUCTION", "VALIDE", "EN_COURS", "TERMINE"]
-SlotCategory = Literal["AVANT_JT", "APRES_JT", "PROGRAMME", "RADIO"]
-Lang = Literal["AF", "FR", "AR", "SO", "EN"]
+Permission = Literal["clients", "productions", "diffusion", "prospection", "courrier", "evenements"]
 VisitStatus = Literal["PREVUE", "REALISEE", "ANNULEE"]
 VisitResult = Literal["BON", "PROMESSE", "MAUVAIS"]
 MailStage = Literal["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]
@@ -36,6 +34,8 @@ class UserIn(BaseModel):
     active: bool = True
     password: Optional[str] = Field(default=None, min_length=6, max_length=200)
     color: Optional[str] = HexColor
+    job_title_id: Optional[int] = None
+    permissions: Optional[list[Permission]] = None  # None : droits par défaut du rôle
 
 
 class ClientIn(BaseModel):
@@ -64,7 +64,7 @@ class CampaignIn(BaseModel):
 
 
 class VoiceIn(BaseModel):
-    lang: Lang
+    lang: str = Code
     required: bool = False
     recorded: bool = False
 
@@ -77,8 +77,10 @@ class ProductionIn(BaseModel):
     client_id: int
     campaign_id: Optional[int] = None
     title: str = Field(min_length=1, max_length=200)
-    media: Media
-    format: str = ""
+    media: str = Code
+    format: str = Field(default="", max_length=120)
+    reference: str = Field(default="", max_length=60)
+    duration_sec: int = Field(default=30, ge=1, le=3600)
     responsible: str = ""
     deadline: Optional[date] = None
     stage: Stage = "BRIEF"
@@ -98,33 +100,31 @@ class PlacementIn(BaseModel):
     passages_per_day: int = Field(default=1, ge=1, le=50)
 
 
-class SpotIn(BaseModel):
-    campaign_id: int
-    production_id: Optional[int] = None
-    media: Media
-    reference: str = Field(default="", max_length=60)
-    title: str = Field(min_length=1, max_length=200)
-    duration_sec: int = Field(default=30, ge=1, le=600)
-    status: SpotStatus = "EN_PRODUCTION"
-    start_date: date
-    end_date: date
+class DiffusionIn(BaseModel):
+    """Programmation à l'antenne d'une production : période, jours et écrans."""
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
     active_days: str = Field(default="1111111", pattern=r"^[01]{7}$")
-    notes: str = ""
+    diffusion_notes: str = Field(default="", max_length=2000)
     placements: list[PlacementIn] = []
 
     @model_validator(mode="after")
-    def check_dates(self) -> "SpotIn":
-        if self.end_date < self.start_date:
+    def check_dates(self) -> "DiffusionIn":
+        if bool(self.start_date) != bool(self.end_date):
+            raise ValueError("Indiquez la date de début ET la date de fin de diffusion (ou aucune des deux)")
+        if self.start_date and self.end_date and self.end_date < self.start_date:
             raise ValueError("Période invalide : la date de fin de diffusion précède la date de début")
+        if self.placements and not self.start_date:
+            raise ValueError("Indiquez la période de diffusion avant de choisir les écrans")
         ids = [p.slot_id for p in self.placements]
         if len(ids) != len(set(ids)):
-            raise ValueError("Un même créneau est programmé deux fois pour ce spot")
+            raise ValueError("Un même créneau est programmé deux fois pour cette production")
         return self
 
 
 class SlotIn(BaseModel):
-    media: Media
-    category: SlotCategory
+    media: str = Code
+    category: str = Code
     name: str = Field(min_length=1, max_length=120)
     start_time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
     end_time: str = Field(default="", pattern=r"^(\d{2}:\d{2})?$")
@@ -132,15 +132,41 @@ class SlotIn(BaseModel):
     active: bool = True
     sort_order: int = 0
 
-    @field_validator("category")
-    @classmethod
-    def radio_category(cls, v: str, info) -> str:  # type: ignore[no-untyped-def]
-        media = info.data.get("media")
-        if media == "RADIO" and v != "RADIO":
-            raise ValueError("Un créneau radio doit avoir la catégorie « Écran radio »")
-        if media == "TV" and v == "RADIO":
-            raise ValueError("Un créneau TV doit être Avant JT, Après JT ou Dans les programmes")
-        return v
+
+class RefItemIn(BaseModel):
+    """Élément d'une liste de référence (support, catégorie d'écran, format, langue, intitulé de poste)."""
+    code: Optional[str] = Field(default=None, max_length=20, pattern=r"^[A-Za-z0-9_]*$")
+    name: str = Field(min_length=1, max_length=120)
+    parent: str = Field(default="", max_length=20)
+    duration_sec: Optional[int] = Field(default=None, ge=1, le=3600)
+    color: str = Field(default="", pattern=r"^(#[0-9a-fA-F]{6})?$")
+    sort_order: int = 0
+    active: bool = True
+
+
+class EventIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    kind: Literal["FIXE", "HIJRI"] = "FIXE"
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    duration_days: int = Field(default=1, ge=1, le=60)
+    notice_days: int = Field(default=60, ge=0, le=180)
+    color: str = Field(default="#0d9488", pattern=r"^#[0-9a-fA-F]{6}$")
+    active: bool = True
+    notes: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def check_day(self) -> "EventIn":
+        limit = 30 if self.kind == "HIJRI" else [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][self.month - 1]
+        if self.day > limit:
+            raise ValueError(f"Jour invalide pour ce mois (maximum {limit})")
+        return self
+
+
+class EventOverrideIn(BaseModel):
+    occ_year: int = Field(ge=1300, le=2200)
+    start_date: Optional[date] = None  # vide : revenir à la date calculée
+    note: str = Field(default="", max_length=300)
 
 
 class SettingsIn(BaseModel):
@@ -189,7 +215,7 @@ class MailIn(BaseModel):
     assignee_id: Optional[int] = None
     due_date: Optional[date] = None
     campaign_id: Optional[int] = None
-    spot_id: Optional[int] = None
+    production_id: Optional[int] = None
 
     @model_validator(mode="after")
     def check_text(self) -> "MailIn":
