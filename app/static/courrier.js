@@ -7,7 +7,7 @@ const MAIL_STAGE_LABEL = { RECU: "Reçu / enregistré", ATTRIBUE: "Attribué", E
 const MAIL_STAGE_SHORT = { RECU: "Reçu", ATTRIBUE: "Attribué", EN_COURS: "En traitement", ATTENTE: "En attente", TRAITE: "Traité" };
 const MAIL_QUICK = [["", "Tous"], ["ouverts", "À traiter"], ["mes", "Mes courriers"], ["retard", "En retard"], ["TRAITE", "Traités"]];
 
-const canEditMail = () => can.production();
+const canEditMail = () => can.courrier();
 const fileUrl = (f, download = false) => `/api/mails/files/${f.id}?token=${encodeURIComponent(S.token)}${download ? "&download=true" : ""}`;
 const rawUrl = (path, download = false) => `/api/mails/raw?path=${encodeURIComponent(path)}&token=${encodeURIComponent(S.token)}${download ? "&download=true" : ""}`;
 const MAIL_SCOPES = [["actifs", "Courrier en cours"], ["archives", "Archives"], ["tous", "Tout l'historique"], ["dossier", "📁 Dossier courrier"]];
@@ -26,7 +26,7 @@ function mailRow(m) {
   return `<div class="mail-row ${m.priority === "URGENTE" ? "urgent" : ""}" data-mail="${m.id}">
     <div class="mr-ref"><b class="num">${esc(m.reference)}</b><span class="muted small">${fmtDate(m.received_date)}</span>${m.archived ? `<span class="badge none" title="Archivé le ${fmtDateTime(m.archived_at)}${m.archived_by ? " par " + esc(m.archived_by) : ""}">🗄 Archivé</span>` : ""}</div>
     <div class="mr-main"><div class="title">${m.priority === "URGENTE" ? `<span class="badge error">Urgent</span> ` : ""}${esc(m.subject)}</div>
-      <div class="sub">${esc(m.sender || "")}${m.client_name && m.client_name !== m.sender ? `${m.sender ? " · " : ""}<b>${esc(m.client_name)}</b>` : ""}${m.campaign_name ? ` · ◆ ${esc(m.campaign_name)}` : ""}${m.spot_title ? ` · ▶ ${esc(m.spot_title)}` : ""}</div></div>
+      <div class="sub">${esc(m.sender || "")}${m.client_name && m.client_name !== m.sender ? `${m.sender ? " · " : ""}<b>${esc(m.client_name)}</b>` : ""}${m.campaign_name ? ` · ◆ ${esc(m.campaign_name)}` : ""}${m.production_title ? ` · ▶ ${esc(m.production_title)}` : ""}</div></div>
     <div class="mr-who">${m.assignee ? salesPill(m.assignee, m.assignee_color) : `<span class="badge warning">À attribuer</span>`}</div>
     <div class="mr-prog">${mailProgress(m, false)}<div class="small"><b>${esc(MAIL_STAGE_SHORT[m.stage])}</b> <span class="badge ${m.alert.level}">${esc(m.alert.label)}</span></div></div>
     <div class="mr-files muted small">${m.source_type === "TEXTE" ? "📝 texte" : `📎 ${m.files_count}`}</div>
@@ -228,7 +228,7 @@ function scanZone(container) {
 
 // ====================================================================== Saisie / modification
 async function mailForm(m = null, preset = {}) {
-  const [clients, campaigns, spots, users] = await Promise.all([ref("clients", true), ref("campaigns", true), GET("/api/spots"), GET("/api/mails/people")]);
+  const [clients, campaigns, spots, users] = await Promise.all([ref("clients", true), ref("campaigns", true), GET("/api/productions"), GET("/api/mails/people")]);
   const v = m || { received_date: iso(new Date()), priority: "NORMALE", source_type: "SCAN", ...preset };
   let mode = v.source_type;
   const body = `
@@ -242,7 +242,7 @@ async function mailForm(m = null, preset = {}) {
       <label>Expéditeur<input name="sender" value="${esc(v.sender || "")}" placeholder="Société ou personne"></label>
       <label>Client<select name="client_id"><option value="">— Aucun —</option>${clients.map((c) => `<option value="${c.id}" ${c.id === v.client_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
       <label>Campagne liée<select name="campaign_id"></select></label>
-      <label>Spot lié<select name="spot_id"></select></label>
+      <label>Production liée<select name="production_id"></select></label>
       <label>Suivi par<select name="assignee_id"><option value="">— À attribuer —</option>${users.map((u) => `<option value="${u.id}" ${u.id === v.assignee_id ? "selected" : ""}>${esc(u.full_name || u.username)}</option>`).join("")}</select></label>
       <label>Échéance de traitement<input type="date" name="due_date" value="${esc(v.due_date || "")}"></label>
       <label class="full">Description<textarea name="description" placeholder="Résumé du contenu, ce qui est demandé…">${esc(v.description || "")}</textarea></label>
@@ -258,7 +258,7 @@ async function mailForm(m = null, preset = {}) {
       const num = (n) => (val(n) ? Number(val(n)) : null);
       const data = {
         received_date: val("received_date"), priority: val("priority"), subject: val("subject"), sender: val("sender"),
-        client_id: num("client_id"), campaign_id: num("campaign_id"), spot_id: num("spot_id"), assignee_id: num("assignee_id"),
+        client_id: num("client_id"), campaign_id: num("campaign_id"), production_id: num("production_id"), assignee_id: num("assignee_id"),
         due_date: val("due_date") || null, description: val("description"), notes: val("notes"),
         source_type: mode, text_content: mode === "TEXTE" ? $("[name=text_content]", el).value : "",
       };
@@ -285,7 +285,7 @@ async function mailForm(m = null, preset = {}) {
   if (!m) zone = scanZone($("#mf-scan", el));
   $$("#mf-mode button", el).forEach((b) => b.onclick = () => { mode = b.dataset.v; syncMode(); });
   syncMode();
-  // Listes liées : client → campagnes → spots
+  // Listes liées : client → campagnes → productions
   const sync = () => {
     const cid = Number($("[name=client_id]", el).value) || null;
     const curCamp = Number($("[name=campaign_id]", el).value) || v.campaign_id;
@@ -296,9 +296,9 @@ async function mailForm(m = null, preset = {}) {
   const syncSpots = () => {
     const camp = Number($("[name=campaign_id]", el).value) || null;
     const cid = Number($("[name=client_id]", el).value) || null;
-    const curSpot = Number($("[name=spot_id]", el).value) || v.spot_id;
-    const list = spots.filter((s) => (camp ? s.campaign_id === camp : !cid || s.client_id === cid));
-    $("[name=spot_id]", el).innerHTML = `<option value="">— Aucun —</option>` + list.map((s) => `<option value="${s.id}" ${s.id === curSpot ? "selected" : ""}>${esc(s.title)} (${s.media === "TV" ? "TV" : "Radio"})</option>`).join("");
+    const curSpot = Number($("[name=production_id]", el).value) || v.production_id;
+    const list = spots.filter((s) => (camp ? s.campaign_id === camp || (!s.campaign_id && s.client_id === cid) : !cid || s.client_id === cid));
+    $("[name=production_id]", el).innerHTML = `<option value="">— Aucune —</option>` + list.map((s) => `<option value="${s.id}" ${s.id === curSpot ? "selected" : ""}>${esc(s.title)} (${esc(supName(s.media))})</option>`).join("");
   };
   $("[name=client_id]", el).onchange = sync;
   $("[name=campaign_id]", el).onchange = () => {
@@ -306,9 +306,9 @@ async function mailForm(m = null, preset = {}) {
     if (c && !$("[name=client_id]", el).value) { $("[name=client_id]", el).value = c.client_id; sync(); }
     syncSpots();
   };
-  $("[name=spot_id]", el).onchange = () => {
-    const s = spots.find((x) => x.id === Number($("[name=spot_id]", el).value));
-    if (s) { $("[name=client_id]", el).value = s.client_id; v.campaign_id = s.campaign_id; sync(); $("[name=spot_id]", el).value = s.id; }
+  $("[name=production_id]", el).onchange = () => {
+    const s = spots.find((x) => x.id === Number($("[name=production_id]", el).value));
+    if (s) { $("[name=client_id]", el).value = s.client_id; v.campaign_id = s.campaign_id || v.campaign_id; sync(); $("[name=production_id]", el).value = s.id; }
   };
   sync();
 }
@@ -345,7 +345,7 @@ async function openMail(id) {
           <dt>Expéditeur</dt><dd>${esc(m.sender || "—")}</dd>
           <dt>Client</dt><dd>${m.client_id ? `<a href="#/clients/${m.client_id}" data-close-link>${esc(m.client_name)}</a>` : "—"}</dd>
           <dt>Campagne</dt><dd>${m.campaign_id ? `<a href="#/campagnes" data-close-link>${esc(m.campaign_name)}</a>` : "—"}</dd>
-          <dt>Spot</dt><dd>${m.spot_id ? `<a data-open-spot="${m.spot_id}">${esc(m.spot_title)}</a> ${mediaBadge(m.spot_media)}` : "—"}</dd>
+          <dt>Production</dt><dd>${m.production_id ? `<a data-open-prod="${m.production_id}">${esc(m.production_title)}</a> ${mediaBadge(m.production_media)}` : "—"}</dd>
         </dl>
         <dl class="props">
           <dt>Suivi par</dt><dd>${m.assignee ? salesPill(m.assignee, m.assignee_color) : `<span class="badge warning">À attribuer</span>`}</dd>
@@ -368,7 +368,7 @@ async function openMail(id) {
       <ul class="timeline">${m.history.map((h) => `<li><b>${h.from_stage === h.to_stage ? "Note" : esc(MAIL_STAGE_LABEL[h.to_stage])}</b> — ${esc(h.full_name || h.username || "")} · <span class="muted">${fmtDateTime(h.created_at)}</span>${h.comment ? `<br><span class="small">${esc(h.comment)}</span>` : ""}</li>`).join("")}</ul>`,
     onMount: (el, close) => {
       $$("[data-close-link]", el).forEach((a) => a.addEventListener("click", close));
-      $$("[data-open-spot]", el).forEach((a) => a.onclick = () => { close(); openSpot(Number(a.dataset.openSpot)); });
+      $$("[data-open-prod]", el).forEach((a) => a.onclick = () => { close(); openProduction(Number(a.dataset.openProd)); });
       $$("[data-mstage]", el).forEach((b) => b.onclick = async () => {
         try { await api("POST", `/api/mails/${id}/stage`, { stage: b.dataset.mstage, comment: $("#mstage-comment", el).value }); close(); toast(`Étape : ${MAIL_STAGE_LABEL[b.dataset.mstage]}`, "ok"); openMail(id); }
         catch (e) { toast(e.message, "error"); }
@@ -394,7 +394,7 @@ async function openMail(id) {
   return md;
 }
 
-/** Bloc « courriers liés » (fiche spot, fiche client, tableau de bord). */
+/** Bloc « courriers liés » (fiche production, fiche client, tableau de bord). */
 async function linkedMails(container, params, emptyText = "Aucun courrier lié") {
   try {
     const res = await GET(`/api/mails?${new URLSearchParams({ archived: "all", ...params })}`);
