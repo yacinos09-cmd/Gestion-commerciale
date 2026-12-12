@@ -46,6 +46,15 @@ function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); retu
 function fmtDate(s) { if (!s) return "—"; const [y, m, d] = s.slice(0, 10).split("-"); return `${d}/${m}/${y}`; }
 function fmtDateTime(s) { if (!s) return "—"; return `${fmtDate(s)} ${s.slice(11, 16)}`; }
 function weekday(s) { return DAY_NAMES[(parseISO(s).getDay() + 6) % 7]; }
+/** Écran de téléphone : les vues adaptent leur contenu (pas de barre de défilement horizontale). */
+const MOBILE_MQ = matchMedia("(max-width: 860px)");
+const isMobile = () => MOBILE_MQ.matches;
+function fmtTotal(sec) {
+  sec = Math.round(sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s2 = sec % 60;
+  return [h ? `${h} h` : "", m ? `${m} min` : "", s2 || (!h && !m) ? `${s2} s` : ""].filter(Boolean).join(" ");
+}
+function fmtDateShort(s) { return s ? fmtDate(s).replace(/\/(\d{2})(\d{2})$/, "/$2") : "—"; }
 function fmtDur(sec) { return sec >= 60 ? `${Math.floor(sec / 60)} min ${sec % 60 ? (sec % 60) + " s" : ""}`.trim() : `${sec} s`; }
 // Listes de référence modifiables par l'administrateur (supports, catégories d'écran, formats, langues, postes)
 function R(kind) { return S.meta?.ref?.[kind] || []; }
@@ -225,7 +234,7 @@ async function start() {
   $("#app").classList.remove("hidden");
   $("#station-name").textContent = S.meta.station_name;
   document.title = `RégieMédia — ${S.meta.station_name}`;
-  $("#user-btn").innerHTML = `${esc(S.user.full_name || S.user.username)} <span class="badge">${esc(S.user.job_title || S.meta.roles[S.user.role])}</span> ▾`;
+  $("#user-btn").innerHTML = `${esc(S.user.full_name || S.user.username)} <span class="badge">${esc(S.user.job_title || S.meta.roles[S.user.role] || S.user.role)}</span> ▾`;
   const now = new Date();
   $("#today").textContent = `${["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"][now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
   buildNav();
@@ -283,7 +292,7 @@ function connectWS() {
       if (msg.assigned_to === S.user?.id && msg.by !== me) toast(`📬 Le courrier ${msg.reference} vous est confié : ${msg.subject}`, "ok");
       else if (msg.by && msg.by !== me) toast(`Mise à jour par ${msg.by}`);
       if (msg.entity === "mails") refreshMailBadge();
-      if (msg.entity === "reference" || msg.entity === "settings") { reloadMeta().then(liveRefresh); return; }
+      if (msg.entity === "reference" || msg.entity === "settings" || msg.entity === "users") { reloadMeta().then(liveRefresh); return; }
       if (msg.entity === "events") refreshEventsBadge();
       liveRefresh();
     }
@@ -337,6 +346,33 @@ async function render(isLive = false) {
   } catch (e) {
     view.innerHTML = `<div class="panel"><div class="empty">${esc(e.message)}</div></div>`;
   }
+}
+MOBILE_MQ.addEventListener("change", () => { if (S.user) render(true); });
+
+/** Téléphone : chaque ligne de tableau devient une fiche (libellé de colonne au-dessus de chaque valeur),
+ * pour ne jamais avoir de barre de défilement horizontale. Les grilles de planning ont leur propre affichage. */
+function cardTables(root = document) {
+  $$("table:not([data-rt]):not(.plan):not(.month-cal):not(.no-cards)", root).forEach((t) => {
+    t.dataset.rt = "1";
+    const hr = t.tHead?.rows[t.tHead.rows.length - 1];
+    if (!hr) { t.classList.add("rt", "nohead"); return; }
+    const labels = [], hide = [];
+    for (const th of hr.cells) for (let k = 0; k < (th.colSpan || 1); k++) { labels.push(th.textContent.trim()); hide.push(th.classList.contains("m-hide")); }
+    t.classList.add("rt");
+    for (const body of t.tBodies) for (const tr of body.rows) {
+      let i = 0;
+      for (const td of tr.cells) {
+        if (td.colSpan === 1 && labels[i] && !td.dataset.label) td.dataset.label = labels[i];
+        if (td.colSpan === 1 && hide[i]) td.classList.add("m-hide"); // colonne secondaire masquée sur téléphone
+        i += td.colSpan || 1;
+      }
+    }
+  });
+}
+{
+  let pending = false;
+  new MutationObserver(() => { if (pending) return; pending = true; requestAnimationFrame(() => { pending = false; cardTables(); }); })
+    .observe(document.body, { childList: true, subtree: true });
 }
 window.addEventListener("hashchange", () => { document.body.classList.remove("menu-open"); window.scrollTo(0, 0); render(); });
 
@@ -515,6 +551,8 @@ async function viewPlanning(view) {
     : P.view === "day" ? `${weekday(iso(start))} ${fmtDate(iso(start))}` : `Semaine du ${fmtDate(iso(start))} au ${fmtDate(iso(end))}`;
   const month = P.view === "month";
 
+  const mob = isMobile();
+  const compact = month || (mob && P.view === "week"); // sur téléphone, la semaine affiche des compteurs
   const supCodes = [...R("supports").map((x) => x.code), ...data.slots.map((x) => x.media)].filter((c, i, a) => a.indexOf(c) === i);
   const groups = supCodes.map((m) => [supName(m), data.slots.filter((s) => s.media === m)]).filter(([, l]) => l.length);
   const evs = data.events || {};
@@ -525,7 +563,7 @@ async function viewPlanning(view) {
       ...ev.map((e) => `★ ${e.name}${e.days > 1 ? ` (jour ${e.day}/${e.days})` : ""}`)].filter(Boolean).join("\n");
     const marks = ev.length ? (month ? `<div class="ev-dots">${ev.map((e) => `<i style="--ec:${esc(e.color)}"></i>`).join("")}</div>`
       : ev.map((e) => `<div class="ev-mark" style="--ec:${esc(e.color)}">${e.first || data.days[0] === d ? esc(e.name) : "…"}${e.days > 1 ? ` <span>${e.day}/${e.days}</span>` : ""}</div>`).join("")) : "";
-    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "past" : ""} ${ev.length ? "has-ev" : ""}" title="${esc(tip)}">${month ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}${marks}</th>`;
+    return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "past" : ""} ${ev.length ? "has-ev" : ""}" title="${esc(tip)}">${compact ? `${dt.getDate()}<br><span class="small">${DAYS[(dt.getDay() + 6) % 7]}</span>` : `${weekday(d)}<br>${fmtDate(d).slice(0, 5)}`}${compact && !month && ev.length ? `<div class="ev-dots">${ev.map((e) => `<i style="--ec:${esc(e.color)}"></i>`).join("")}</div>` : marks}</th>`;
   }).join("");
   const body = groups.map(([label, slots]) => `<tr class="group"><td colspan="${data.days.length + 1}">${label}</td></tr>` + slots.map((s) => `<tr>
     <td class="slot-col"><div class="slot-name">${esc(s.name)}${s.history_only ? ` <span class="badge none" title="Écran désactivé ou modifié depuis : affiché pour l'historique">historique</span>` : ""}</div><div class="slot-meta">${esc(catName(s.category))}${s.start_time ? ` · ${s.start_time}–${s.end_time}` : ""} · ${s.capacity_sec}s</div></td>
@@ -534,7 +572,7 @@ async function viewPlanning(view) {
       const cls = `cell ${c?.overload ? "overload" : ""} ${we ? "weekend" : ""} ${d === today ? "is-today" : ""} ${hist.has(d) ? "hist" : ""}`;
       if (!c) return `<td class="${cls}"></td>`;
       const tip = c.items.map((i) => `${i.title} (${i.client_name}) ×${i.passages}`).join("\n");
-      if (month) {
+      if (compact) {
         const err = c.items.some((i) => i.has_error);
         return `<td class="${cls}"><span class="mcount ${c.overload ? "over" : err ? "err" : ""}" title="${esc(tip)}\n${c.used_sec}s / ${c.capacity_sec}s" data-cell="${d}|${s.id}">${c.items.length}</span></td>`;
       }
@@ -558,18 +596,19 @@ async function viewPlanning(view) {
       ${supportSeg("p-media", P.media, "Tous supports")}
       <select id="p-client"><option value="">Tous les clients</option>${clients.map((c) => `<option value="${c.id}" ${String(P.client) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     </div>
-    <div class="panel">
-      <div class="plan-wrap"><table class="plan ${month ? "month" : ""}"><thead><tr><th class="slot-col">Créneau / écran</th>${head}</tr></thead>
-      <tbody>${body || `<tr><td colspan="${data.days.length + 1}" class="empty">Aucun créneau actif</td></tr>`}</tbody></table></div>
+    <div class="panel plan-panel ${P.view === "day" ? "print-hide" : ""}">
+      ${mob && month ? planMonthCalendar(data, start, today) : `<div class="plan-wrap"><table class="plan ${compact ? "month" : ""} ${mob ? "mob" : ""}"><thead><tr><th class="slot-col">${mob ? "Écran" : "Créneau / écran"}</th>${head}</tr></thead>
+      <tbody>${body || `<tr><td colspan="${data.days.length + 1}" class="empty">Aucun créneau actif</td></tr>`}</tbody></table></div>`}
       <div class="panel-body legend">
         <span style="--c:var(--ok)">À l'antenne (prête)</span><span style="--c:var(--warn)">Prête, pas encore démarrée</span>
         <span style="--c:var(--accent)">Programmée mais pas encore prête</span><span style="--c:var(--bad)">Incohérence / écran saturé</span>
         <span style="--c:#94a3b8">Jour passé : historique figé</span><span style="--c:#0d9488">★ Événement annuel</span>
-        <span class="muted">Chiffres : secondes programmées / capacité de l'écran. Les jours passés restent tels qu'ils étaient programmés, même si une production est ensuite modifiée, archivée ou supprimée.</span>
+        <span class="muted">${compact ? "Chiffres : nombre de vidéos programmées sur l'écran ce jour-là (touchez pour voir le jour)." : "Chiffres : secondes programmées / capacité de l'écran."} Les jours passés restent tels qu'ils étaient programmés, même si une production est ensuite modifiée, archivée ou supprimée.</span>
       </div>
     </div>
+    ${P.view === "day" ? dayRecap(data, iso(start)) : ""}
     ${planEventsBanner(data)}
-    <div class="panel"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) de programmation</span></div>
+    <div class="panel ${P.view === "day" ? "print-hide" : ""}"><div class="panel-head"><h2>Contrôles sur la période</h2><span class="muted small">${data.overloads.length} écran(s) saturé(s) · ${data.issues.length} alerte(s) de programmation</span></div>
       ${data.overloads.length || data.issues.length ? [
         ...data.overloads.map((o) => `<div class="issue"><span class="badge error">Écran saturé</span><span>${esc(data.slots.find((s) => s.id === o.slot_id)?.name)} — ${weekday(o.date)} ${fmtDate(o.date)} : <b class="num">${o.used_sec}s</b> programmées pour ${o.capacity_sec}s disponibles</span></div>`),
         ...data.issues.map((i) => `<div class="issue" data-prod="${i.production_id}" style="cursor:pointer"><span class="badge ${i.level}">${i.level === "error" ? "Erreur" : "Attention"}</span><span><a>${esc(i.title)}</a> <span class="muted">(${esc(i.client_name)})</span> — ${esc(i.msg)}</span></div>`),
@@ -601,6 +640,78 @@ async function viewPlanning(view) {
   bindRows(view);
 }
 
+/** Mois sur téléphone : calendrier 7 colonnes, nombre de vidéos et temps d'antenne par jour. */
+function planMonthCalendar(data, start, today) {
+  const byDay = {};
+  for (const e of data.entries) {
+    const b = byDay[e.date] || (byDay[e.date] = { prods: new Set(), sec: 0, over: false, err: false });
+    e.items.forEach((i) => { b.prods.add(i.production_id); if (i.has_error) b.err = true; });
+    b.sec += e.used_sec; if (e.overload) b.over = true;
+  }
+  const first = addDays(start, -((start.getDay() + 6) % 7));
+  const days = []; for (let d = first; d <= parseISO(data.end) || days.length % 7; d = addDays(d, 1)) days.push(iso(d));
+  const weeks = []; for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
+  const evs = data.events || {};
+  return `<table class="month-cal pcal"><thead><tr>${DAYS.map((d) => `<th>${d}</th>`).join("")}</tr></thead><tbody>
+    ${weeks.map((w) => `<tr>${w.map((d) => {
+      const b = byDay[d], inMonth = parseISO(d).getMonth() === start.getMonth();
+      return `<td class="${inMonth ? "" : "other"} ${d === today ? "is-today" : ""}" ${inMonth ? `data-cell="${d}|0"` : ""}>
+        <div class="dnum">${parseISO(d).getDate()}${(evs[d] || []).length ? `<i class="ev-dot" style="--ec:${esc(evs[d][0].color)}"></i>` : ""}</div>
+        ${inMonth && b ? `<span class="mcount ${b.over ? "over" : b.err ? "err" : ""}">${b.prods.size}</span><div class="pc-sec">${fmtDur(b.sec)}</div>` : ""}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+/** Récapitulatif du jour (imprimé à la place de la grille) : vidéos par catégorie d'écran, avec totaux. */
+function dayRecap(data, d) {
+  const slots = new Map(data.slots.map((s) => [s.id, s]));
+  const groups = new Map();
+  for (const e of data.entries.filter((x) => x.date === d)) {
+    const sl = slots.get(e.slot_id); if (!sl) continue;
+    const key = `${sl.media}|${sl.category}`;
+    if (!groups.has(key)) groups.set(key, { media: sl.media, category: sl.category, prods: new Map() });
+    const g = groups.get(key);
+    for (const i of e.items) {
+      const r = g.prods.get(i.production_id) || { ...i, passages: 0, screens: [] };
+      r.passages += i.passages;
+      r.screens.push(`${sl.name}${sl.start_time ? " " + sl.start_time : ""}${i.passages > 1 ? ` ×${i.passages}` : ""}`);
+      g.prods.set(i.production_id, r);
+    }
+  }
+  // toutes les catégories d'écran du jour, même vides (durée 0 dans le total par catégorie)
+  for (const sl of data.slots) {
+    const key = `${sl.media}|${sl.category}`;
+    if (!groups.has(key) && !sl.history_only) groups.set(key, { media: sl.media, category: sl.category, prods: new Map() });
+  }
+  const catOrder = (g) => { const i = R("slot_categories").findIndex((c) => c.code === g.category); return i < 0 ? 999 : i; };
+  const supOrder = (g) => { const i = R("supports").findIndex((c) => c.code === g.media); return i < 0 ? 999 : i; };
+  const all0 = [...groups.values()].sort((a, b) => supOrder(a) - supOrder(b) || catOrder(a) - catOrder(b));
+  const list = all0.filter((g) => g.prods.size);
+  if (!list.length) return `<div class="panel recap"><div class="panel-head"><h2>Récapitulatif du jour</h2></div><div class="empty">Aucune vidéo programmée ce jour-là</div></div>`;
+  const label = (g) => `${catName(g.category)}${activeSupports().length > 1 || g.media !== list[0].media ? ` · ${supName(g.media)}` : ""}`;
+  const tot = (g) => [...g.prods.values()].reduce((a, r) => ({ n: a.n + 1, p: a.p + r.passages, sec: a.sec + r.duration_sec * r.passages }), { n: 0, p: 0, sec: 0 });
+  const all = list.map(tot).reduce((a, t) => ({ n: a.n, p: a.p + t.p, sec: a.sec + t.sec }),
+    { n: new Set(list.flatMap((g) => [...g.prods.keys()])).size, p: 0, sec: 0 });
+  const dateCell = (v) => `<span class="d-long">${fmtDate(v)}</span><span class="d-short">${fmtDateShort(v)}</span>`;
+  return `<div class="panel recap"><div class="panel-head"><h2>Récapitulatif du jour</h2>
+      <span class="muted small">${all.n} vidéo(s) · ${all.p} passage(s) à l'antenne · durée totale ${fmtTotal(all.sec)}</span></div>
+    ${list.map((g) => { const t = tot(g); return `<div class="recap-cat"><h3>${esc(label(g))}</h3>
+      <table class="recap-table no-cards"><colgroup><col class="c-cli m-hide"><col class="c-vid"><col class="c-scr m-hide"><col class="c-d"><col class="c-d"><col class="c-n m-hide"><col class="c-n m-hide"><col class="c-tot"></colgroup><thead><tr><th class="m-hide">Client</th><th>Vidéo</th><th class="m-hide">Écran(s)</th><th>Début</th><th>Sortie<span class="m-hide"> d'antenne</span></th>
+        <th class="num m-hide">Durée</th><th class="num m-hide">Passages</th><th class="num"><span class="m-hide">Durée </span>Total<span class="m-hide">e</span></th></tr></thead><tbody>
+      ${[...g.prods.values()].sort((a, b) => (a.client_name || "").localeCompare(b.client_name || "") || a.title.localeCompare(b.title)).map((r) => `<tr class="click" data-prod="${r.production_id}" ${r.history ? 'data-hist="1"' : ""}>
+        <td class="m-hide">${esc(r.client_name || "")}</td>
+        <td><div class="title">${esc(r.title)}</div><div class="sub">${r.reference ? esc(r.reference) : ""}<span class="m-only">${r.reference ? " · " : ""}${esc(r.client_name || "")} · ${fmtDur(r.duration_sec)} × ${r.passages}</span></div></td>
+        <td class="small m-hide">${esc(r.screens.join(", "))}</td>
+        <td class="num">${dateCell(r.start_date)}</td><td class="num">${dateCell(r.end_date)}</td>
+        <td class="num m-hide">${fmtDur(r.duration_sec)}</td><td class="num m-hide">${r.passages}</td><td class="num"><b>${fmtTotal(r.duration_sec * r.passages)}</b></td></tr>`).join("")}</tbody>
+      <tfoot><tr><td class="m-hide" colspan="1">Total ${esc(catName(g.category))}</td><td><span class="m-only">Total : </span>${t.n} vidéo(s)</td><td class="m-hide"></td><td></td><td></td>
+        <td class="m-hide"></td><td class="num m-hide">${t.p}</td><td class="num"><b>${fmtTotal(t.sec)}</b></td></tr></tfoot></table></div>`; }).join("")}
+    <div class="recap-cat"><h3>Durée totale par catégorie</h3>
+      <table class="recap-sum no-cards"><thead><tr><th>Catégorie</th><th class="num">Vidéos</th><th class="num">Passages</th><th class="num"><span class="m-hide">Durée </span>Total<span class="m-hide">e</span></th></tr></thead><tbody>
+      ${all0.map((g) => { const t = tot(g); return `<tr class="${t.n ? "" : "muted"}"><td>${esc(label(g))}</td><td class="num">${t.n}</td><td class="num">${t.p}</td><td class="num"><b>${fmtTotal(t.sec)}</b></td></tr>`; }).join("")}</tbody>
+      <tfoot><tr><td>Total de la journée</td><td class="num" title="Vidéos différentes (une vidéo peut passer dans plusieurs catégories)">${all.n} <span class="m-hide">différente(s)</span></td><td class="num">${all.p}</td><td class="num"><b>${fmtTotal(all.sec)}</b></td></tr></tfoot></table></div>
+  </div>`;
+}
+
 // ====================================================================== Productions & diffusion
 // Une production = la fiche de réalisation (étapes, voix off, format, support…) ET sa programmation
 // à l'antenne (période, jours, écrans). Plus de « spot » séparé : c'était la même chose.
@@ -627,7 +738,7 @@ async function viewProductions(view) {
       else if (f.diff) items = items.filter((p) => p.diffusion_status === f.diff);
       items = [...items].sort((a, b) => (a.end_date || "9999").localeCompare(b.end_date || "9999") || a.title.localeCompare(b.title));
       $("#p-count").textContent = `${items.length} production(s)`;
-      $("#p-body").innerHTML = `<div class="panel table-wrap">${items.length ? `<table><thead><tr><th>Support</th><th>Réf.</th><th>Production</th><th>Étape</th><th>Durée</th><th>Écrans</th><th>Jours</th><th>Période de diffusion</th><th>Diffusion</th><th>Échéance</th></tr></thead><tbody>
+      $("#p-body").innerHTML = `<div class="panel table-wrap">${items.length ? `<table><thead><tr><th>Support</th><th>Réf.</th><th>Production</th><th>Étape</th><th class="m-hide">Durée</th><th>Écrans</th><th class="m-hide">Jours</th><th>Période de diffusion</th><th>Diffusion</th><th>Échéance</th></tr></thead><tbody>
         ${items.map((p) => `<tr class="click ${p.expiry.level === "expired" ? "row-expired" : ""}" data-prod="${p.id}">
           <td>${mediaBadge(p.media)}</td><td class="num small">${esc(p.reference || "—")}</td>
           <td><div class="title">${esc(p.title)} ${p.issues.some((i) => i.level === "error") ? `<span class="badge error" title="${esc(p.issues.map((i) => i.msg).join("\n"))}">⚠</span>` : ""}</div><div class="sub">${esc(p.client_name)}${p.campaign_name ? " · " + esc(p.campaign_name) : ""}${p.format ? " · " + esc(p.format) : ""}</div></td>
@@ -1150,7 +1261,24 @@ async function viewProspection(view) {
   const filterLabel = [P.user ? sales.find((u) => String(u.id) === String(P.user))?.full_name : "", P.result ? (RESULT_LABEL[P.result] || "Sans compte rendu") : ""].filter(Boolean).join(" · ");
 
   let grid = "";
-  if (P.view === "week") {
+  const mob = isMobile();
+  const shownIds = new Set(shown.map((u) => u.id));
+  if (P.view === "week" && mob) {
+    // téléphone : agenda jour par jour au lieu de la grille commerciaux × jours
+    grid = `<div class="agenda">${days.map((d) => {
+      const list = byDay(d).filter((v) => shownIds.has(v.user_id));
+      return `<div class="ag-day ${d === today ? "is-today" : ""}"><div class="ag-head"><b>${esc(weekday(d))} ${fmtDate(d).slice(0, 5)}</b>
+        <span class="muted small">${list.length ? `${list.length} rendez-vous` : "—"}</span><div class="spacer"></div>
+        ${can.prospection() ? `<button class="btn small ghost" data-add-btn="${d}">+ Rendez-vous</button>` : ""}</div>
+        ${list.map((v) => visitCard(v, false)).join("")}</div>`; }).join("")}</div>`;
+  } else if (P.view === "month" && mob) {
+    const weeks = []; for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7));
+    grid = `<table class="month-cal pcal"><thead><tr>${DAYS.map((d) => `<th>${d}</th>`).join("")}</tr></thead>
+      <tbody>${weeks.map((w) => `<tr>${w.map((d) => { const list = byDay(d);
+        return `<td class="${parseISO(d).getMonth() !== ref0.getMonth() ? "other" : ""} ${d === today ? "is-today" : ""}" data-week="${d}">
+        <div class="dnum">${parseISO(d).getDate()}</div>${list.length ? `<div class="vdots">${list.slice(0, 6).map((v) => `<i class="vd ${v.status === "ANNULEE" ? "cancel" : v.result ? "r-" + v.result : ""}" style="--c:${esc(v.commercial_color)}"></i>`).join("")}</div>` : ""}</td>`; }).join("")}</tr>`).join("")}</tbody></table>
+      <div class="panel-body small muted">Chaque point est un rendez-vous (couleur du commercial). Touchez un jour pour voir sa semaine.</div>`;
+  } else if (P.view === "week") {
     grid = `<div class="plan-wrap"><table class="plan prosp"><thead><tr><th class="slot-col">Commercial</th>${days.map((d) => {
       const dt = parseISO(d), we = dt.getDay() === 0 || dt.getDay() === 6;
       return `<th class="${we ? "weekend" : ""} ${d === today ? "is-today" : ""}">${weekday(d)}<br>${fmtDate(d).slice(0, 5)}</th>`; }).join("")}</tr></thead>
@@ -1226,6 +1354,8 @@ async function viewProspection(view) {
   $("#new-visit") && ($("#new-visit").onclick = () => visitForm());
   $$("[data-visit]", view).forEach((el) => el.onclick = (e) => { e.stopPropagation(); openVisit(Number(el.dataset.visit)); });
   $$("[data-add]", view).forEach((el) => el.ondblclick = () => visitForm(null, { visit_date: el.dataset.add, user_id: el.dataset.uid ? Number(el.dataset.uid) : undefined }));
+  $$("[data-add-btn]", view).forEach((el) => el.onclick = () => visitForm(null, { visit_date: el.dataset.addBtn }));
+  $$("[data-week]", view).forEach((el) => el.onclick = () => { P.view = "week"; P.start = el.dataset.week; render(); });
 }
 
 async function openVisit(id) {
@@ -1321,43 +1451,87 @@ function reportForm(v) {
 
 // ====================================================================== Administration
 async function viewUsers(view) {
-  const users = await GET("/api/users");
+  const [users, profiles] = await Promise.all([GET("/api/users"), GET("/api/profiles"), reloadMeta()]);
   const P = S.meta.permissions;
   const short = { clients: "Clients", productions: "Productions", diffusion: "Diffusion", prospection: "Prospection", courrier: "Courrier", evenements: "Événements" };
+  const permBadges = (code, perms) => code === "admin" ? `<span class="badge ok">Tous les droits</span>` : perms.length
+    ? perms.map((p) => `<span class="badge perm" title="${esc(P[p])}">${esc(short[p] || p)}</span>`).join(" ") : `<span class="muted small">Consultation seule</span>`;
   view.innerHTML = `<div class="page-head"><h1>Utilisateurs & droits</h1><div class="spacer"></div>
-      <a class="btn" href="#/listes">Intitulés de poste…</a><button class="btn primary" id="new-user">+ Nouvel utilisateur</button></div>
+      <a class="btn" href="#/listes">Intitulés de poste…</a><button class="btn" id="new-profile">+ Nouveau profil</button><button class="btn primary" id="new-user">+ Nouvel utilisateur</button></div>
     <div class="panel table-wrap"><table><thead><tr><th>Identifiant</th><th>Nom</th><th>Fonction</th><th>Profil</th><th>Droits dans l'application</th><th>État</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td class="num">${esc(u.username)}</td><td>${salesPill(u.full_name || u.username, u.color)}</td>
-      <td>${esc(u.job_title || "—")}</td><td><span class="badge">${esc(S.meta.roles[u.role])}</span></td>
-      <td>${u.role === "admin" ? `<span class="badge ok">Tous les droits</span>` : u.perms.length ? u.perms.map((p) => `<span class="badge perm" title="${esc(P[p])}">${esc(short[p] || p)}</span>`).join(" ") : `<span class="muted small">Consultation seule</span>`}</td>
+      <td>${esc(u.job_title || "—")}</td><td><span class="badge">${esc(S.meta.roles[u.role] || u.role)}</span></td>
+      <td>${permBadges(u.role, u.perms)}</td>
       <td>${u.active ? `<span class="badge ok">Actif</span>` : `<span class="badge none">Désactivé</span>`} ${u.must_change_password ? `<span class="badge warning">Mot de passe à changer</span>` : ""}</td>
       <td class="small">${fmtDateTime(u.last_login)}</td><td class="actions"><button class="btn small" data-edit="${u.id}">Modifier</button></td></tr>`).join("")}</tbody></table></div>
     <div class="panel"><div class="panel-body small muted">
       La <b>fonction</b> (intitulé de poste) est choisie dans une liste que vous gérez dans « Listes de référence ».
       Le <b>profil</b> propose des droits par défaut ; vous cochez ensuite précisément ce que chaque personne peut faire.
       <b>Administrateur</b> : tous les droits + administration. <b>Lecture seule / Direction</b> : consultation uniquement.
-      Les droits sont contrôlés par le serveur à chaque action.</div></div>`;
+      Les droits sont contrôlés par le serveur à chaque action.</div></div>
+    <div class="panel"><div class="panel-head"><h2>Profils</h2><span class="muted small">Créez vos propres profils (ex. « Assistante », « Chef de chaîne ») avec leurs droits par défaut</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Profil</th><th>Droits par défaut</th><th>Utilisateurs</th><th></th></tr></thead><tbody>
+      ${profiles.map((p) => `<tr><td><b>${esc(p.name)}</b>${p.builtin ? ` <span class="badge none">d'origine</span>` : ""}</td><td>${permBadges(p.code, p.permissions)}</td>
+        <td class="num">${p.users}</td><td class="actions"><button class="btn small" data-pedit="${esc(p.code)}">Modifier</button>
+        ${p.code === "admin" ? "" : `<button class="btn small danger" data-pdel="${esc(p.code)}">Supprimer</button>`}</td></tr>`).join("")}</tbody></table></div></div>`;
+  const permGrid = () => `<div class="perm-grid">${Object.entries(P).map(([k, l]) =>
+    `<label class="inline perm-row"><input type="checkbox" data-perm="${k}"> <span><b>${esc(l.split(":")[0])}</b><span class="muted small">${esc(l.includes(":") ? " — " + l.split(":").slice(1).join(":").trim() : "")}</span></span></label>`).join("")}</div>`;
+  const profileForm = (pf = null) => {
+    const locked = pf && (pf.code === "admin" || pf.code === "lecture");
+    const fields = [
+      { name: "name", label: "Nom du profil *", required: true, full: true, placeholder: "ex. Assistante commerciale" },
+      { type: "html", full: true, html: `<label>Droits proposés par défaut aux utilisateurs de ce profil</label>${permGrid()}
+        <div class="small muted">${pf?.code === "admin" ? "Un administrateur a toujours tous les droits." : pf?.code === "lecture" ? "Un profil en lecture seule ne peut rien modifier." : "Pour chaque utilisateur, vous pourrez ensuite cocher ou décocher ses droits un par un."}</div>` },
+      ...(pf && pf.users && !locked ? [{ name: "apply_to_users", label: `Appliquer ces droits aux ${pf.users} utilisateur(s) qui ont ce profil`, type: "checkbox", full: true }] : []),
+    ];
+    formModal({ title: pf ? `Modifier le profil « ${pf.name} »` : "Nouveau profil", wide: true, fields, values: pf || {},
+      onMount: (el) => $$("[data-perm]", el).forEach((c) => { c.checked = pf ? pf.permissions.includes(c.dataset.perm) : false; c.disabled = locked; }),
+      onSubmit: async (d, el) => {
+        d.permissions = $$("[data-perm]", el).filter((c) => c.checked).map((c) => c.dataset.perm);
+        d.apply_to_users = !!d.apply_to_users;
+        await api(pf ? "PUT" : "POST", pf ? `/api/profiles/${encodeURIComponent(pf.code)}` : "/api/profiles", d);
+      } });
+  };
+  const deleteProfile = async (pf) => {
+    if (!pf.users) {
+      if (!(await confirmBox(`Supprimer le profil « ${pf.name} » ?`, "Supprimer"))) return;
+      try { await api("DELETE", `/api/profiles/${encodeURIComponent(pf.code)}`); toast("Profil supprimé", "ok"); } catch (e) { toast(e.message, "error"); }
+      return;
+    }
+    const others = profiles.filter((x) => x.code !== pf.code);
+    const fields = [{ name: "replace_with", label: `Nouveau profil pour ses ${pf.users} utilisateur(s) *`, type: "select", required: true,
+      options: others.map((x) => [x.code, x.name]), full: true }];
+    modal({ title: `Supprimer le profil « ${pf.name} »`,
+      body: `<p style="margin-top:0">${pf.users} utilisateur(s) ont ce profil. Choisissez le profil qu'ils recevront ; leurs droits cochés sont conservés.</p>${fieldsHTML(fields, { replace_with: others.find((x) => x.code !== "admin")?.code })}`,
+      buttons: [{ label: "Annuler" }, { label: "Supprimer le profil", cls: "danger", action: async (el) => {
+        const d = readForm(el, fields);
+        await api("DELETE", `/api/profiles/${encodeURIComponent(pf.code)}?replace_with=${encodeURIComponent(d.replace_with)}`);
+        toast("Profil supprimé", "ok");
+      } }] });
+  };
+  $("#new-profile").onclick = () => profileForm();
+  $$("[data-pedit]", view).forEach((b) => b.onclick = () => profileForm(profiles.find((p) => p.code === b.dataset.pedit)));
+  $$("[data-pdel]", view).forEach((b) => b.onclick = () => deleteProfile(profiles.find((p) => p.code === b.dataset.pdel)));
   const form = (u = null) => {
     const jobs = R("job_titles").filter((j) => j.active || j.id === u?.job_title_id);
     const fields = [
       { name: "username", label: "Identifiant *", required: true }, { name: "full_name", label: "Nom complet" },
       { name: "job_title_id", label: "Fonction (intitulé de poste)", type: "select", options: [["", "—"], ...jobs.map((j) => [j.id, j.name])], num: true },
       { name: "role", label: "Profil *", type: "select", options: Object.entries(S.meta.roles) },
-      { type: "html", full: true, html: `<label>Droits dans l'application</label><div class="perm-grid">${Object.entries(P).map(([k, l]) =>
-        `<label class="inline perm-row"><input type="checkbox" data-perm="${k}"> <span><b>${esc(l.split(":")[0])}</b><span class="muted small">${esc(l.includes(":") ? " — " + l.split(":").slice(1).join(":").trim() : "")}</span></span></label>`).join("")}</div>
+      { type: "html", full: true, html: `<label>Droits dans l'application</label>${permGrid()}
         <div class="small muted" id="perm-hint"></div>` },
       { name: "password", label: u ? "Nouveau mot de passe (laisser vide pour ne pas changer)" : "Mot de passe initial * (6 car. min.)", type: "password", nullable: true },
       { name: "color", label: "Couleur (planning de prospection)", type: "color" },
       { name: "active", label: "Compte actif", type: "checkbox", full: true },
     ];
     formModal({ title: u ? `Modifier ${u.username}` : "Nouvel utilisateur", wide: true, fields,
-      values: u ? { ...u, active: !!u.active } : { role: "commercial", active: true },
+      values: u ? { ...u, active: !!u.active } : { role: S.meta.roles.commercial ? "commercial" : Object.keys(S.meta.roles).find((k) => k !== "admin"), active: true },
       onMount: (el) => {
         const role = $("[name=role]", el);
         const apply = (reset) => {
           const r = role.value, locked = r === "admin" || r === "lecture";
           $$("[data-perm]", el).forEach((c) => {
-            if (reset || locked) c.checked = r === "admin" || (r !== "lecture" && S.meta.role_permissions[r].includes(c.dataset.perm));
+            if (reset || locked) c.checked = r === "admin" || (r !== "lecture" && (S.meta.role_permissions[r] || []).includes(c.dataset.perm));
             c.disabled = locked;
           });
           $("#perm-hint", el).textContent = r === "admin" ? "Un administrateur a toujours tous les droits." : r === "lecture" ? "Un compte en lecture seule ne peut rien modifier." : "Cochez / décochez librement : ces droits remplacent ceux du profil.";
