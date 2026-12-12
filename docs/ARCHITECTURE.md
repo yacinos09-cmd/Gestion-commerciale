@@ -1,4 +1,4 @@
-# RégieMédia — Architecture, modèle de données et plan d'action
+# STC 3.0 (Service Technico-Commercial) — Architecture, modèle de données et plan d'action
 
 ## 1. Architecture technique recommandée
 
@@ -8,7 +8,7 @@
  │                                                          │
  │   POSTE SERVEUR (Windows ou macOS)                       │
  │   ┌────────────────────────────────────────────────┐     │
- │   │ RegieMedia (exécutable unique ou Python)       │     │
+ │   │ STC 3.0 (exécutable unique ou Python)          │     │
  │   │  ├─ Serveur web Uvicorn  (0.0.0.0:8000)        │     │
  │   │  ├─ API REST FastAPI     (/api/...)            │     │
  │   │  ├─ WebSocket temps réel (/ws)                 │     │
@@ -26,7 +26,8 @@
 |---|---|---|
 | Serveur | **Python 3.11+ / FastAPI / Uvicorn** | Identique sur Windows et macOS, très peu de dépendances, API documentée automatiquement (`/docs`). |
 | Base de données | **SQLite en mode WAL** | Aucun serveur de base à installer ni à administrer : un seul fichier. Le mode WAL permet des lectures simultanées pendant les écritures, largement suffisant pour une régie (quelques dizaines de postes). Sauvegarde = copier un fichier. |
-| Temps réel | **WebSocket** | Chaque modification est diffusée à tous les postes connectés, qui se rafraîchissent en moins d'une seconde. |
+| Temps réel | **WebSocket** | Chaque modification est diffusée à tous les postes connectés, qui se rafraîchissent en moins d'une seconde. Les messages privés et les réunions ne sont envoyés qu'à leurs destinataires. |
+| Comptes rendus PDF | **ReportLab** | Génération côté serveur, polices du système (accents et caractères non latins). |
 | Interface | **Application web monopage en JavaScript natif** (aucun framework, aucun CDN) | Fonctionne hors Internet, rien à compiler côté client, les postes n'installent rien : un navigateur suffit. |
 | Sécurité | Mots de passe PBKDF2-SHA256 (200 000 itérations, sel), jetons de session aléatoires stockés hachés, contrôle des rôles **côté serveur** sur chaque route, journal d'audit. | |
 | Distribution | **PyInstaller via GitHub Actions** | Un exécutable autonome pour Windows (`.exe`) et macOS, sans Python à installer. |
@@ -38,6 +39,8 @@
 ```
 users ──< sessions
 users >── profiles (role = code du profil)
+users ──< chat_messages (conv = dm:<id1>:<id2> ou m:<réunion>) ; chat_reads (dernier message lu par conversation)
+meetings ──< meeting_members >── users (joined_at = présent) ; meetings ──< chat_messages (conv m:<id>)
 users ──< audit_log
 clients ──< campaigns ──< productions (campagne facultative)
 clients ──< annual_contracts ──> annual_contracts (renewed_by_id : contrat qui le renouvelle)
@@ -60,6 +63,10 @@ settings (clé/valeur)
 |---|---|
 | `users` | id, username (unique), full_name, password_hash, role (code du profil : `admin`, `commercial`, `production`, `lecture` ou profil créé par l'administrateur), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
 | `profiles` | code (PK, stable), name (modifiable), permissions (droits proposés par défaut), builtin (profil d'origine), sort_order |
+| `chat_messages` | id, conv (`dm:<id1>:<id2>` ou `m:<id réunion>`), sender_id → users, kind (`msg` / `system`), body, file_path (relatif à data/messagerie), file_name, file_mime, file_size, created_at |
+| `chat_reads` | user_id, conv, last_id (dernier message lu : compteur de non lus) |
+| `meetings` | id, title (« Réunion du service commercial »), agenda, created_by, started_at, duration_min, ends_at, ended_at, ended_by, status (`EN_COURS` / `TERMINEE`), pdf_path (relatif à data/reunions) |
+| `meeting_members` | meeting_id, user_id, joined_at (présent : a ouvert la réunion ou écrit pendant la réunion) |
 | `sessions` | token_hash (PK), user_id → users, created_at, expires_at |
 | `clients` | id, name, contact_name, email, phone, sector, address, notes, archived |
 | `campaigns` | id, client_id → clients, name, description, start_date, end_date, budget, archived |
@@ -88,6 +95,9 @@ settings (clé/valeur)
 - *Événements annuels* : les fêtes hégiriennes sont calculées avec le calendrier hégirien arithmétique (cycle de 30 ans) ; une correction par année (`event_overrides`) remplace la date calculée. Une notification apparaît quand l'événement entre dans son préavis (`notice_days`, ex. 30 ou 60 jours) ou est en cours.
 - *Diffusion répétée* : un jour est diffusé s'il est dans la période, que son jour de la semaine est coché et, selon la répétition, qu'il tombe entre recur_from et recur_to du mois (31 = dernier jour ; « du 25 au 5 » chevauche deux mois) ou pendant une occurrence de l'événement lié (dates corrigées comprises). Entre deux passages, la production est « en pause » et figure dans les prochaines entrées à l'antenne. Modifier ou corriger un événement fige d'abord l'historique ; un événement utilisé par une diffusion en cours ne peut pas être supprimé.
 - *Contrats annuels* (calculé) : `A_VENIR`, `EN_COURS`, `A_RENOUVELER` (fin dans moins de `notice_days` jours), `EXPIRE`, `RENOUVELE`. Le tableau de bord affiche les contrats à renouveler et ceux expirés depuis moins de 30 jours sans renouvellement, avec les jours restants et le contact du client ; « Renouveler » crée le contrat suivant (du lendemain de la fin, pour un an) et arrête l'alerte.
+- *Vidéos qui reviennent (échéance)* : pour une diffusion mensuelle, l'échéance affichée est le nombre de jours de passage restants dans la fenêtre du mois en cours (aujourd'hui compris), ou « Reprend le … » entre deux fenêtres ; même principe pendant un événement annuel. La vraie date de fin reste affichée dès qu'elle entre dans le seuil d'alerte, et ces vidéos ne comptent pas dans « Sortent d'antenne ≤ 7 j ».
+- *Messagerie* : une conversation privée n'est lisible que par ses deux membres (messages et fichiers, contrôlé par le serveur) ; les messages sont poussés en temps réel aux seuls destinataires (WebSocket ciblé).
+- *Réunions* : lancées par un utilisateur ayant le droit `reunions` ; la durée est fixée par l'administrateur (sinon 60 min par défaut) qui peut la modifier ou terminer la réunion ; le serveur termine automatiquement les réunions dont la durée est écoulée (vérification toutes les 15 s). À la fin, le compte rendu PDF est créé (présents = participants ayant rejoint la réunion). Il est lisible par les participants, l'administrateur et les titulaires du droit `reunions`.
 - *Listes de référence* : un élément utilisé ne peut pas être supprimé (on le désactive) ; renommer un format met à jour les productions ; le code d'un support ne change jamais.
 - *Alerte de sortie d'antenne* : `expire`, `aujourd'hui`, `≤ 3 j`, `≤ 7 j`, `ok` selon `end_date − aujourd'hui`.
 - *Retard de production* : échéance dépassée et étape ≠ `PRET`, ou échéance ≤ 3 jours.
@@ -111,6 +121,7 @@ Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (i
 | `prospection` | avoir un planning de prospection, gérer ses rendez-vous et comptes rendus | ✔ | – |
 | `courrier` | enregistrer, traiter et archiver le courrier arrivé | ✔ | ✔ |
 | `evenements` | gérer les événements annuels et corriger leurs dates | – | – |
+| `reunions` | lancer une réunion par chat, consulter tous les comptes rendus PDF | ✔ | – |
 
 - **Administrateur** : tous les droits, plus utilisateurs, listes de référence, créneaux, paramètres, sauvegardes, journal, archivage / suppression, recalcul de l'historique du planning.
 - **Lecture seule / Direction** : consultation de tout, aucun droit de modification.
@@ -126,7 +137,8 @@ Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (i
 6. **V1.5 (livrée)** — vidéos qui reviennent : diffusion certains jours de chaque mois ou pendant un événement annuel ; événements à venir présentés en cartes en bas du tableau de bord.
 7. **V1.6 (livrée)** — contrats annuels des clients avec alerte de renouvellement sur le tableau de bord.
 8. **V1.7 (livrée)** — impression du planning du jour en tableau récapitulatif (client, vidéo, début, sortie d'antenne, durée totale, totaux par catégorie d'écran), affichage sur téléphone sans défilement horizontal, profils créés et supprimés par l'administrateur.
-9. **V1.8** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-10. **V1.9** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-11. **V1.10** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-12. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+9. **STC 3.0 (livrée)** — nouveau nom et logo STC, messagerie entre utilisateurs avec fichiers, réunions par chat (durée et fin par l'administrateur, compte rendu PDF), échéance mensuelle des vidéos qui reviennent.
+10. **3.1** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+11. **3.2** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+12. **3.3** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+13. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
