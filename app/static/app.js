@@ -1,4 +1,4 @@
-/* RégieMédia — interface web (JavaScript natif, aucune dépendance externe) */
+/* STC 3.0 — interface web (JavaScript natif, aucune dépendance externe) */
 "use strict";
 
 // ====================================================================== État & utilitaires
@@ -79,7 +79,13 @@ function diffBadge(st) { return `<span class="badge ${DIFF_CLS[st] || ""}">${esc
 function supportSeg(id, cur, all = "Tous") {
   return `<div class="seg" id="${id}">${[["", all], ...activeSupports().map((x) => [x.code, x.name])].map(([v, l]) => `<button data-v="${esc(v)}" class="${cur === v ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
 }
-function expiryBadge(e) { return `<span class="badge ${e.level}">${esc(e.label)}</span>`; }
+function expiryBadge(e) {
+  if (e.cycle) {  // vidéo qui revient : jours restants dans la fenêtre du mois en cours
+    const tip = `${e.cycle_total ? `${e.cycle_done}/${e.cycle_total} jour(s) déjà passés ce mois. ` : ""}Fin de la diffusion : ${e.real?.label || ""}`;
+    return `<span class="badge ${e.level} cycle" title="${esc(tip)}">↻ ${esc(e.label)}</span>`;
+  }
+  return `<span class="badge ${e.level}">${esc(e.label)}</span>`;
+}
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 function daysMask(mask) { return (mask || "1111111").split("").map((c, i) => (c === "1" ? DAYS[i] : "·")).join(" "); }
 
@@ -233,7 +239,7 @@ async function start() {
   $("#login-screen").classList.add("hidden");
   $("#app").classList.remove("hidden");
   $("#station-name").textContent = S.meta.station_name;
-  document.title = `RégieMédia — ${S.meta.station_name}`;
+  document.title = `STC 3.0 — ${S.meta.station_name}`;
   $("#user-btn").innerHTML = `${esc(S.user.full_name || S.user.username)} <span class="badge">${esc(S.user.job_title || S.meta.roles[S.user.role] || S.user.role)}</span> ▾`;
   const now = new Date();
   $("#today").textContent = `${["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"][now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
@@ -284,6 +290,7 @@ function connectWS() {
   ws.onopen = () => { S.wsRetry = 0; state.classList.add("live"); state.lastElementChild.textContent = "Temps réel actif"; };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
+    if (msg.type === "chat") { if (typeof onChatEvent === "function") onChatEvent(msg); return; }
     if (msg.type === "presence") {
       $("#online").innerHTML = `<b>${msg.online.length}</b> connecté(s) : ${msg.online.map(esc).join(", ")}`;
     } else if (msg.type === "change") {
@@ -475,8 +482,8 @@ async function viewDashboard(view) {
 
   const drawOnAir = () => {
     let list = d.on_air.filter((s) => (!f.media || s.media === f.media) && (!f.client || String(s.client_id) === String(f.client)));
-    if (f.urgency === "soon") list = list.filter((s) => ["today", "critical", "warning"].includes(s.expiry.level));
-    if (f.urgency === "crit") list = list.filter((s) => ["today", "critical"].includes(s.expiry.level));
+    if (f.urgency === "soon") list = list.filter((s) => !s.expiry.cycle && ["today", "critical", "warning"].includes(s.expiry.level));
+    if (f.urgency === "crit") list = list.filter((s) => !s.expiry.cycle && ["today", "critical"].includes(s.expiry.level));
     $("#onair").innerHTML = list.length ? `<table><thead><tr><th>Support</th><th>Production</th><th>Écrans</th><th>Début</th><th>Sortie d'antenne</th><th>Échéance</th></tr></thead><tbody>
       ${list.map((s) => `<tr class="click" data-prod="${s.id}">
         <td>${mediaBadge(s.media)}</td>
@@ -1201,7 +1208,7 @@ async function campaignForm(k = null, clientId = null) {
 // ====================================================================== Impression
 function printHead(title, subtitle = "") {
   const now = new Date();
-  return `<div class="print-head"><div><div class="ph-station">${esc(S.meta?.station_name || "")}</div><h1>${esc(title)}</h1>${subtitle ? `<div class="ph-sub">${esc(subtitle)}</div>` : ""}</div>
+  return `<div class="print-head"><img src="/static/logo.svg" alt="STC" class="ph-logo"><div style="flex:1"><div class="ph-station">${esc(S.meta?.station_name || "")} · STC 3.0</div><h1>${esc(title)}</h1>${subtitle ? `<div class="ph-sub">${esc(subtitle)}</div>` : ""}</div>
     <div class="ph-meta">Imprimé le ${fmtDate(iso(now))} à ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}<br>par ${esc(S.user?.full_name || S.user?.username || "")}</div></div>`;
 }
 function printPage(name) {
@@ -1453,7 +1460,7 @@ function reportForm(v) {
 async function viewUsers(view) {
   const [users, profiles] = await Promise.all([GET("/api/users"), GET("/api/profiles"), reloadMeta()]);
   const P = S.meta.permissions;
-  const short = { clients: "Clients", productions: "Productions", diffusion: "Diffusion", prospection: "Prospection", courrier: "Courrier", evenements: "Événements" };
+  const short = { clients: "Clients", productions: "Productions", diffusion: "Diffusion", prospection: "Prospection", courrier: "Courrier", evenements: "Événements", reunions: "Réunions" };
   const permBadges = (code, perms) => code === "admin" ? `<span class="badge ok">Tous les droits</span>` : perms.length
     ? perms.map((p) => `<span class="badge perm" title="${esc(P[p])}">${esc(short[p] || p)}</span>`).join(" ") : `<span class="muted small">Consultation seule</span>`;
   view.innerHTML = `<div class="page-head"><h1>Utilisateurs & droits</h1><div class="spacer"></div>
