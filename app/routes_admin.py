@@ -11,7 +11,7 @@ from . import config, db, logic
 from .db import get_db, get_setting, one, rows
 from .routes_reference import reference_lists
 from .realtime import hub
-from .schemas import LoginIn, PasswordChangeIn, SettingsIn, SlotIn, UserIn
+from .schemas import LoginIn, PasswordChangeIn, ProfileIn, SettingsIn, SlotIn, UserIn
 from .security import (ADMIN, ANY_ROLE, audit, create_session, current_user, delete_session,
                        hash_password, throttle, user_perms, verify_password, _extract_token)
 
@@ -82,17 +82,117 @@ def meta(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(get_db)
         "app_name": config.APP_NAME,
         "version": config.APP_VERSION,
         "station_name": get_setting(conn, "station_name"),
-        "roles": config.ROLE_LABELS,
+        "roles": {p["code"]: p["name"] for p in _profiles(conn)},
         "stages": [{"code": s, "label": config.STAGE_LABELS[s]} for s in config.STAGES],
         "diffusion_labels": config.DIFFUSION_LABELS,
         "visit_results": config.VISIT_RESULT_LABELS,
         "permissions": config.PERMISSIONS,
-        "role_permissions": config.ROLE_DEFAULT_PERMISSIONS,
+        "role_permissions": {p["code"]: p["permissions"] for p in _profiles(conn)},
         "ref_kinds": config.REF_KINDS,
         "hijri_months": config.HIJRI_MONTHS,
         "ref": reference_lists(conn),
         "online": hub.online(),
     }
+
+
+# ------------------------------------------------------------------ Profils (créés et supprimés par l'administrateur)
+
+def _profiles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    out = rows(conn.execute("SELECT p.*, (SELECT COUNT(*) FROM users u WHERE u.role = p.code) AS users"
+                            " FROM profiles p ORDER BY p.sort_order, p.name COLLATE NOCASE"))
+    for p in out:
+        p["permissions"] = list(config.PERMISSIONS) if p["code"] == "admin" else \
+            [x for x in p["permissions"].split(",") if x in config.PERMISSIONS]
+    return out
+
+
+def _profile(conn: sqlite3.Connection, code: str) -> dict[str, Any]:
+    p = next((x for x in _profiles(conn) if x["code"] == code), None)
+    if not p:
+        raise HTTPException(404, "Profil introuvable")
+    return p
+
+
+def _slug(name: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    s = "".join(c if c.isalnum() else "-" for c in s).strip("-")
+    return "-".join(filter(None, s.split("-")))[:30] or "profil"
+
+
+@router.get("/profiles")
+def list_profiles(_: dict = Depends(ADMIN), conn: sqlite3.Connection = Depends(get_db)) -> list[dict[str, Any]]:
+    return _profiles(conn)
+
+
+@router.post("/profiles", status_code=201)
+def create_profile(data: ProfileIn, user: dict = Depends(ADMIN), conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    name = data.name.strip()
+    if one(conn, "SELECT code FROM profiles WHERE name = ? COLLATE NOCASE", (name,)):
+        raise HTTPException(409, "Un profil porte déjà ce nom")
+    base = code = _slug(name)
+    n = 2
+    while one(conn, "SELECT code FROM profiles WHERE code = ?", (code,)):
+        code, n = f"{base}-{n}", n + 1
+    order = (conn.execute("SELECT MAX(sort_order) FROM profiles").fetchone()[0] or 0) + 10
+    perms = ",".join(p for p in config.PERMISSIONS if p in data.permissions)
+    conn.execute("INSERT INTO profiles(code, name, permissions, builtin, sort_order) VALUES (?,?,?,0,?)",
+                 (code, name, perms, order))
+    audit(conn, user, "création", "profil", None, f"{name} : {perms or 'consultation seule'}")
+    conn.commit()
+    hub.notify("users", user["username"])
+    return _profile(conn, code)
+
+
+@router.put("/profiles/{code}")
+def update_profile(code: str, data: ProfileIn, user: dict = Depends(ADMIN),
+                   conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    _profile(conn, code)
+    name = data.name.strip()
+    if one(conn, "SELECT code FROM profiles WHERE name = ? COLLATE NOCASE AND code != ?", (name, code)):
+        raise HTTPException(409, "Un profil porte déjà ce nom")
+    if code == "admin":
+        perms = ",".join(config.PERMISSIONS)  # l'administrateur a toujours tous les droits
+    elif code == "lecture":
+        perms = ""  # la lecture seule ne modifie rien
+    else:
+        perms = ",".join(p for p in config.PERMISSIONS if p in data.permissions)
+    conn.execute("UPDATE profiles SET name = ?, permissions = ? WHERE code = ?", (name, perms, code))
+    if data.apply_to_users and code != "admin":
+        conn.execute("UPDATE users SET permissions = ? WHERE role = ?", (perms, code))
+    audit(conn, user, "modification", "profil", None,
+          f"{name} : {perms or 'consultation seule'}{' (appliqué aux utilisateurs)' if data.apply_to_users else ''}")
+    conn.commit()
+    hub.notify("users", user["username"])
+    return _profile(conn, code)
+
+
+@router.delete("/profiles/{code}")
+def delete_profile(code: str, replace_with: str | None = None, user: dict = Depends(ADMIN),
+                   conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    p = _profile(conn, code)
+    if code == "admin":
+        raise HTTPException(400, "Le profil Administrateur ne peut pas être supprimé")
+    moved = 0
+    if p["users"]:
+        if not replace_with:
+            raise HTTPException(409, f"{p['users']} utilisateur(s) ont ce profil : choisissez le profil qui le remplace")
+        if replace_with == code:
+            raise HTTPException(422, "Choisissez un autre profil")
+        new = _profile(conn, replace_with)
+        # les utilisateurs gardent leurs droits cochés (sauf vers Administrateur / Lecture seule)
+        if replace_with == "lecture":
+            conn.execute("UPDATE users SET role = ?, permissions = '' WHERE role = ?", (replace_with, code))
+        else:
+            conn.execute("UPDATE users SET role = ? WHERE role = ?", (replace_with, code))
+        moved = p["users"]
+        if replace_with == "admin":
+            conn.execute("UPDATE users SET permissions = ? WHERE role = 'admin'", (",".join(new["permissions"]),))
+    conn.execute("DELETE FROM profiles WHERE code = ?", (code,))
+    audit(conn, user, "suppression", "profil", None, f"{p['name']}" + (f" ({moved} utilisateur(s) → {replace_with})" if moved else ""))
+    conn.commit()
+    hub.notify("users", user["username"])
+    return {"ok": True, "moved": moved}
 
 
 # ------------------------------------------------------------------ Utilisateurs
@@ -112,7 +212,10 @@ def _perms_and_title(conn: sqlite3.Connection, data: UserIn) -> tuple[str, Any]:
     if data.job_title_id and not one(conn, "SELECT id FROM ref_items WHERE id = ? AND kind = 'job_titles'",
                                      (data.job_title_id,)):
         raise HTTPException(422, "Intitulé de poste inconnu")
-    perms = data.permissions if data.permissions is not None else config.ROLE_DEFAULT_PERMISSIONS[data.role]
+    prof = one(conn, "SELECT * FROM profiles WHERE code = ?", (data.role,))
+    if not prof:
+        raise HTTPException(422, "Profil inconnu")
+    perms = data.permissions if data.permissions is not None else [x for x in prof["permissions"].split(",") if x]
     if data.role == "lecture" and perms:
         raise HTTPException(422, "Un compte « Lecture seule » ne peut pas avoir de droits de modification")
     return ",".join(p for p in config.PERMISSIONS if p in perms), data.job_title_id
