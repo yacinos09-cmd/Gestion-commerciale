@@ -37,6 +37,7 @@
 
 ```
 users ──< sessions
+users >── profiles (role = code du profil)
 users ──< audit_log
 clients ──< campaigns ──< productions (campagne facultative)
 clients ──< annual_contracts ──> annual_contracts (renewed_by_id : contrat qui le renouvelle)
@@ -57,7 +58,8 @@ settings (clé/valeur)
 
 | Table | Champs clés |
 |---|---|
-| `users` | id, username (unique), full_name, password_hash, role (profil : `admin`, `commercial`, `production`, `lecture`), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
+| `users` | id, username (unique), full_name, password_hash, role (code du profil : `admin`, `commercial`, `production`, `lecture` ou profil créé par l'administrateur), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
+| `profiles` | code (PK, stable), name (modifiable), permissions (droits proposés par défaut), builtin (profil d'origine), sort_order |
 | `sessions` | token_hash (PK), user_id → users, created_at, expires_at |
 | `clients` | id, name, contact_name, email, phone, sector, address, notes, archived |
 | `campaigns` | id, client_id → clients, name, description, start_date, end_date, budget, archived |
@@ -99,7 +101,7 @@ settings (clé/valeur)
 
 ## 3. Fonctions et droits
 
-Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (intitulé de poste, liste modifiable) et **coche ses droits** un par un. Le profil ne fait que proposer des droits par défaut ; le serveur contrôle le droit à chaque action (`require_perm`).
+Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (intitulé de poste, liste modifiable) et **coche ses droits** un par un. Le profil ne fait que proposer des droits par défaut ; le serveur contrôle le droit à chaque action (`require_perm`). Depuis la v1.7, l'administrateur crée ses propres profils (table `profiles`) et peut supprimer tout profil sauf Administrateur : si des utilisateurs l'ont, il choisit le profil de remplacement (leurs droits cochés sont conservés).
 
 | Droit (`permissions`) | Ce qu'il autorise | Défaut Commercial | Défaut Production |
 |---|---|:-:|:-:|
@@ -123,7 +125,8 @@ Depuis la v1.4, l'administrateur attribue à chaque personne une **fonction** (i
 5. **V1.4 (livrée)** — fusion spot / production (la production porte sa programmation à l'antenne), événements annuels (dates fixes et calendrier hégirien, corrections, notifications 1 à 2 mois avant), fonctions et droits par personne modifiables par l'administrateur, listes de référence (supports, positions d'écran, formats, langues, intitulés de poste). Les bases existantes sont converties automatiquement au premier démarrage (chaque spot rejoint sa production ou en devient une).
 6. **V1.5 (livrée)** — vidéos qui reviennent : diffusion certains jours de chaque mois ou pendant un événement annuel ; événements à venir présentés en cartes en bas du tableau de bord.
 7. **V1.6 (livrée)** — contrats annuels des clients avec alerte de renouvellement sur le tableau de bord.
-8. **V1.7** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
-9. **V1.8** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
-10. **V1.9** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
-11. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.
+8. **V1.7 (livrée)** — impression du planning du jour en tableau récapitulatif (client, vidéo, début, sortie d'antenne, durée totale, totaux par catégorie d'écran), affichage sur téléphone sans défilement horizontal, profils créés et supprimés par l'administrateur.
+9. **V1.8** — journal de diffusion réelle (diffusé / non diffusé par écran, import des conducteurs d'antenne), export PDF/Excel du planning et des ordres de passage.
+10. **V1.9** — facturation : tarifs par écran, devis, bons de commande, état de facturation par campagne.
+11. **V1.10** — pièces jointes (briefs, fichiers audio/vidéo de validation), notifications de renouvellement par e-mail.
+12. **Au-delà** — passage à PostgreSQL si le nombre de postes dépasse ~50, HTTPS avec certificat interne, annuaire LDAP/Active Directory.

@@ -1,6 +1,7 @@
 """Accès SQLite (mode WAL), schéma, initialisation et sauvegardes."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -9,7 +10,7 @@ from typing import Any, Iterable, Iterator
 
 from . import config
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_TEMPLATE = """
 CREATE TABLE IF NOT EXISTS users (
@@ -17,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     full_name TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('admin','commercial','production','lecture')),
+    role TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
     color TEXT NOT NULL DEFAULT '',
@@ -25,6 +26,14 @@ CREATE TABLE IF NOT EXISTS users (
     permissions TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
     last_login TEXT
+);
+
+CREATE TABLE IF NOT EXISTS profiles (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    permissions TEXT NOT NULL DEFAULT '',
+    builtin INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 100
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -399,6 +408,9 @@ def init_db(seed_admin_password: str = "admin") -> None:
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
         _seed_reference(conn)
+        for i, code in enumerate(config.ROLES):
+            conn.execute("INSERT OR IGNORE INTO profiles(code, name, permissions, builtin, sort_order) VALUES (?,?,?,1,?)",
+                         (code, config.ROLE_LABELS[code], ",".join(config.ROLE_DEFAULT_PERMISSIONS[code]), (i + 1) * 10))
         if conn.execute("SELECT COUNT(*) FROM slots").fetchone()[0] == 0:
             conn.executemany(
                 "INSERT INTO slots(media, category, name, start_time, end_time, capacity_sec, sort_order)"
@@ -477,6 +489,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE users ADD COLUMN permissions TEXT NOT NULL DEFAULT ''")
             for role, perms in config.ROLE_DEFAULT_PERMISSIONS.items():
                 conn.execute("UPDATE users SET permissions = ? WHERE role = ?", (",".join(perms), role))
+        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+        if "CHECK" in ddl:  # v1.7 : profils créés par l'administrateur, plus de liste figée
+            _drop_users_role_check(conn)
     if "mails" in tables:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(mails)")}
         if "archived_at" not in cols:
@@ -494,6 +509,29 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE productions ADD COLUMN recur_to INTEGER")
             conn.execute("ALTER TABLE productions ADD COLUMN recur_event_id INTEGER")
             conn.commit()
+
+
+def _drop_users_role_check(conn: sqlite3.Connection) -> None:
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(users)")]
+    new_ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+    new_ddl = re.sub(r"\s*CHECK\s*\(role IN \([^)]*\)\)", "", new_ddl).replace("CREATE TABLE users", "CREATE TABLE users_new", 1)
+    new_ddl = new_ddl.replace('CREATE TABLE "users"', "CREATE TABLE users_new", 1)
+    conn.commit()
+    conn.isolation_level = None
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN")
+        conn.execute(new_ddl)
+        conn.execute(f"INSERT INTO users_new ({', '.join(cols)}) SELECT {', '.join(cols)} FROM users")
+        conn.execute("DROP TABLE users")
+        conn.execute("ALTER TABLE users_new RENAME TO users")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.isolation_level = ""
 
 
 def _rebuild(conn: sqlite3.Connection, table: str, copy_cols: list[str]) -> None:
