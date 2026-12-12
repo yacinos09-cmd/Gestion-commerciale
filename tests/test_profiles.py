@@ -55,7 +55,7 @@ def test_profiles_create_use_delete(client):
     assert client.get("/api/auth/me", headers=asst).json()["perms"] == ["courrier"]
     # le profil Administrateur garde tous les droits
     adm = client.put("/api/profiles/admin", headers=admin, json={"name": "Administrateur", "permissions": []}).json()
-    assert len(adm["permissions"]) == 6
+    assert len(adm["permissions"]) == 7
     assert client.delete("/api/profiles/admin", headers=admin).status_code == 400
 
     # suppression : refusée tant que des utilisateurs l'ont, sauf en choisissant le profil de remplacement
