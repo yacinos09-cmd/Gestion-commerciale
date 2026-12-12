@@ -352,6 +352,7 @@ def _prod_cells(conn: sqlite3.Connection, start: date, end: date, slots: list[di
                     "passages": pl["passages_per_day"], "status": st, "stage": pr["stage"],
                     "has_error": any(i["level"] == "error" for i in pr["issues"]),
                     "recur": bool(pr.get("recur_kind")),
+                    "start_date": pr["start_date"], "end_date": pr["end_date"],
                 })
     return prods, cells
 
@@ -512,6 +513,17 @@ def build_planning(conn: sqlite3.Connection, start: date, end: date, media: str 
         for k, items in live.items():
             if k[0] not in frozen_set:
                 cells[k].extend(items)
+
+    # dates de diffusion (début / sortie d'antenne) des productions de l'historique, pour le récapitulatif
+    missing = {i["production_id"] for items in cells.values() for i in items if "end_date" not in i}
+    if missing:
+        ph = ",".join("?" * len(missing))
+        dates = {r[0]: (r[1], r[2]) for r in conn.execute(
+            f"SELECT id, start_date, end_date FROM productions WHERE id IN ({ph})", list(missing))}
+        for items in cells.values():
+            for i in items:
+                if "end_date" not in i:
+                    i["start_date"], i["end_date"] = dates.get(i["production_id"], (None, None))
 
     days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
     slot_cap = {s["id"]: s["capacity_sec"] for s in slots}
