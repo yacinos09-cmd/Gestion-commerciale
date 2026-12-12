@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 Role = Annotated[str, Field(min_length=2, max_length=40, pattern=r"^[a-z0-9_-]+$")]  # code d'un profil (table profiles)
 Code = Field(min_length=1, max_length=20, pattern=r"^[A-Z0-9_]+$")  # code d'une liste de référence
 Stage = Literal["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"]
-Permission = Literal["clients", "productions", "diffusion", "prospection", "courrier", "evenements"]
+Permission = Literal["clients", "productions", "diffusion", "prospection", "courrier", "evenements", "reunions"]
 VisitStatus = Literal["PREVUE", "REALISEE", "ANNULEE"]
 VisitResult = Literal["BON", "PROMESSE", "MAUVAIS"]
 MailStage = Literal["RECU", "ATTRIBUE", "EN_COURS", "ATTENTE", "TRAITE"]

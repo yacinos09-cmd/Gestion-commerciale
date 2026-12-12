@@ -42,6 +42,30 @@ class Hub:
                 with self._lock:
                     self._clients.pop(ws, None)
 
+    async def _send_users(self, user_ids: set[int], message: dict[str, Any]) -> None:
+        data = json.dumps(message)
+        with self._lock:
+            targets = [ws for ws, u in self._clients.items() if u.get("id") in user_ids]
+        for ws in targets:
+            try:
+                await ws.send_text(data)
+            except Exception:
+                with self._lock:
+                    self._clients.pop(ws, None)
+
+    def push(self, user_ids: set[int] | list[int], message: dict[str, Any]) -> None:
+        """Message privé (messagerie, réunion) envoyé seulement aux postes des utilisateurs concernés."""
+        if self.loop is None or self.loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._send_users(set(user_ids), message), self.loop)
+        except RuntimeError:
+            pass
+
+    def online_ids(self) -> set[int]:
+        with self._lock:
+            return {u.get("id") for u in self._clients.values()}
+
     def notify(self, entity: str, by: str = "", extra: dict[str, Any] | None = None) -> None:
         """Appelable depuis une route synchrone (thread) : planifie la diffusion."""
         if self.loop is None or self.loop.is_closed():

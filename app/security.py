@@ -131,6 +131,7 @@ CAN_DIFFUSION = require_perm("diffusion")
 CAN_PROSPECTION = require_perm("prospection")
 CAN_COURRIER = require_perm("courrier")
 CAN_EVENTS = require_perm("evenements")
+CAN_REUNIONS = require_perm("reunions")
 
 
 def audit(conn: sqlite3.Connection, user: dict[str, Any] | None, action: str, entity: str,

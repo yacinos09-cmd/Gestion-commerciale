@@ -5,8 +5,8 @@ import os
 import sys
 from pathlib import Path
 
-APP_NAME = "RégieMédia"
-APP_VERSION = "1.7.0"
+APP_NAME = "STC 3.0"  # Service Technico-Commercial
+APP_VERSION = "3.0.0"
 
 
 def _base_dir() -> Path:
@@ -70,10 +70,11 @@ PERMISSIONS = {
     "prospection": "Planning de prospection : avoir et gérer ses rendez-vous",
     "courrier": "Courrier arrivé : enregistrer, traiter, archiver",
     "evenements": "Événements annuels du planning : créer, corriger les dates",
+    "reunions": "Réunions : lancer une réunion et consulter les comptes rendus (PDF)",
 }
 ROLE_DEFAULT_PERMISSIONS = {
     "admin": tuple(PERMISSIONS),
-    "commercial": ("clients", "productions", "diffusion", "prospection", "courrier"),
+    "commercial": ("clients", "productions", "diffusion", "prospection", "courrier", "reunions"),
     "production": ("productions", "courrier"),
     "lecture": (),
 }
@@ -128,4 +129,9 @@ MAIL_STAGE_LABELS = {
 }
 MAIL_PRIORITIES = ("NORMALE", "URGENTE")
 MAIL_MAX_FILE_MB = 25
+CHAT_DIR = Path(os.environ.get("REGIE_CHAT_DIR", DATA_DIR / "messagerie")).resolve()
+MEETING_DIR = DATA_DIR / "reunions"
+CHAT_MAX_FILE_MB = 25
+MEETING_DEFAULT_MIN = 60
+MEETING_TITLE = "Réunion du service commercial"
 MAIL_ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".txt"}

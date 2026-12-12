@@ -1,6 +1,7 @@
 """Application FastAPI : API, WebSocket temps réel et interface web."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -8,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import Request
 
-from . import config, contracts, db
+from . import chat, config, contracts, db
 from .realtime import hub
 from .routes_admin import router as admin_router
 from .routes_business import router as business_router
@@ -22,11 +23,29 @@ from .security import user_from_token
 async def lifespan(_: FastAPI):
     db.init_db()
     contracts.ensure_schema()
+    chat.ensure_schema()
     try:
         db.daily_backup()
     except Exception as exc:  # une sauvegarde ratée ne doit pas bloquer le démarrage
         print(f"[sauvegarde] échec : {exc}")
+    task = asyncio.create_task(_meetings_watch())
     yield
+    task.cancel()
+
+
+def _close_due_meetings() -> None:
+    with db.session() as conn:
+        chat.finalize_due(conn)
+
+
+async def _meetings_watch() -> None:
+    """Termine automatiquement les réunions dont la durée est écoulée (et crée leur compte rendu PDF)."""
+    while True:
+        await asyncio.sleep(15)
+        try:
+            await asyncio.to_thread(_close_due_meetings)
+        except Exception as exc:
+            print(f"[réunions] {exc}")
 
 
 app = FastAPI(title=config.APP_NAME, version=config.APP_VERSION, lifespan=lifespan,
@@ -37,6 +56,7 @@ app.include_router(prospection_router)
 app.include_router(mail_router)
 app.include_router(reference_router)
 app.include_router(contracts.router)
+app.include_router(chat.router)
 
 
 @app.exception_handler(ValueError)

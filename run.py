@@ -1,4 +1,4 @@
-"""Point d'entrée : lance le serveur RégieMédia sur le réseau local.
+"""Point d'entrée : lance le serveur STC 3.0 sur le réseau local.
 
 Utilisation :
     python run.py                 # démarre sur le port 8000
@@ -34,7 +34,7 @@ def lan_addresses() -> list[str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Serveur RégieMédia (LAN)")
+    parser = argparse.ArgumentParser(description="Serveur STC 3.0 (LAN)")
     parser.add_argument("--host", default=os.environ.get("REGIE_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("REGIE_PORT", "8000")))
     parser.add_argument("--data", help="Dossier des données (base + sauvegardes)")
@@ -49,11 +49,12 @@ def main() -> None:
     # Les imports viennent après la lecture de --data pour que la configuration en tienne compte.
     import uvicorn
 
-    from app import config, contracts, db
+    from app import chat, config, contracts, db
     from app.main import app
 
     db.init_db()
     contracts.ensure_schema()
+    chat.ensure_schema()
     if args.reset_admin:
         from app.security import hash_password
         with db.session() as conn:
@@ -72,7 +73,7 @@ def main() -> None:
 
     line = "=" * 64
     print(line)
-    print(f"  {config.APP_NAME} v{config.APP_VERSION} — serveur réseau local")
+    print(f"  {config.APP_NAME} (version {config.APP_VERSION}) — serveur réseau local")
     print(f"  Base de données : {config.DB_PATH}")
     print(f"  Sur ce poste    : http://localhost:{args.port}")
     for ip in lan_addresses():
