@@ -204,7 +204,74 @@ def _recur_info(conn: sqlite3.Connection, items: list[dict[str, Any]], ref: date
                     nxt = d
             d += timedelta(days=1)
         p["recur"] = {"kind": p["recur_kind"], "label": recur_label(p, names), "days": total,
-                      "today": airs_on(p, ref, wins), "next": nxt.isoformat() if nxt else None}
+                      "today": airs_on(p, ref, wins), "next": nxt.isoformat() if nxt else None,
+                      "window": _current_window(p, ref, wins)}
+
+
+def _month_len(y: int, m: int) -> int:
+    return ((date(y + (m == 12), m % 12 + 1, 1)) - timedelta(days=1)).day
+
+
+def _shift_month(y: int, m: int, k: int) -> tuple[int, int]:
+    n = y * 12 + (m - 1) + k
+    return n // 12, n % 12 + 1
+
+
+def _current_window(p: dict[str, Any], ref: date, wins: dict[int, list[tuple[date, date]]]) -> dict[str, Any] | None:
+    """Fenêtre de diffusion en cours (ou la prochaine) d'une vidéo qui revient : ex. du 11 au 15 de ce mois.
+
+    Renvoie les jours de passage de la fenêtre, ceux déjà passés et ceux qui restent, pour afficher
+    « 3 j restants ce mois » au lieu du nombre de jours jusqu'à la fin de la période de diffusion."""
+    start, end = parse_date(p.get("start_date")), parse_date(p.get("end_date"))
+    if not start or not end or end < ref:
+        return None
+    kind = p.get("recur_kind")
+    cands: list[tuple[date, date]] = []
+    if kind == "MENSUEL" and p.get("recur_from") and p.get("recur_to"):
+        a, b = p["recur_from"], p["recur_to"]
+        for k in (-1, 0, 1, 2):
+            y, m = _shift_month(ref.year, ref.month, k)
+            ws = date(y, m, min(a, _month_len(y, m)))
+            y2, m2 = (y, m) if a <= b else _shift_month(y, m, 1)
+            we = date(y2, m2, min(b, _month_len(y2, m2)))
+            cands.append((ws, we))
+    elif kind == "EVENEMENT":
+        cands = sorted(wins.get(p.get("recur_event_id") or 0, []))
+    for ws, we in cands:
+        if we < ref:
+            continue
+        days = [ws + timedelta(days=i) for i in range((we - ws).days + 1)]
+        air = [d for d in days if airs_on(p, d, wins)]
+        if not air:
+            continue
+        done = sum(1 for d in air if d < ref)
+        left = sum(1 for d in air if d > ref)
+        return {"start": ws.isoformat(), "end": we.isoformat(), "total": len(air), "done": done, "left": left,
+                "today": ref in air, "active": ws <= ref, "first": air[0].isoformat(), "last": air[-1].isoformat(),
+                "monthly": kind == "MENSUEL"}
+    return None
+
+
+def cycle_expiry(p: dict[str, Any], real: dict[str, Any], warn: int, ref: date) -> dict[str, Any]:
+    """Échéance d'une vidéo qui revient : jours restants dans la fenêtre du mois (ou de l'événement) en cours.
+    La vraie fin de diffusion reste prioritaire quand elle approche."""
+    w = (p.get("recur") or {}).get("window")
+    if not w or (real.get("days_left") is not None and real["days_left"] <= warn):
+        return real
+    period = "ce mois" if w["monthly"] else "pendant l'événement"
+    if not w["active"]:
+        nxt = date.fromisoformat(w["first"])
+        lbl = f"Reprend le {nxt.strftime('%d/%m')} · {w['total']} j"
+        return {**real, "level": "none", "label": lbl, "cycle": True, "cycle_left": w["total"], "real": real}
+    left = w["left"] + (1 if w["today"] else 0)  # aujourd'hui compte encore
+    if left == 0:
+        lbl, lvl = f"Fenêtre terminée {period}", "none"
+    elif left == 1 and w["today"]:
+        lbl, lvl = f"Dernier jour {period}", "today"
+    else:
+        lbl, lvl = f"{left} j restants {period}", "warning" if left <= 2 else "ok"
+    return {**real, "level": lvl, "label": lbl, "cycle": True, "cycle_left": left,
+            "cycle_done": w["done"], "cycle_total": w["total"], "real": real}
 
 
 def enrich_productions(conn: sqlite3.Connection, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -223,6 +290,8 @@ def enrich_productions(conn: sqlite3.Connection, items: list[dict[str, Any]]) ->
         p["diffusion_status"] = diffusion_status(p, ref)
         p["diffusion_label"] = config.DIFFUSION_LABELS[p["diffusion_status"]]
         p["expiry"] = expiry_info(p.get("end_date"), warn, crit, ref) if p.get("start_date") else expiry_info(None)
+        if p.get("recur"):
+            p["expiry"] = cycle_expiry(p, p["expiry"], warn, ref)
         p["issues"] = production_issues(p, p["placements"], ref)
         p["passages_per_day"] = sum(pl["passages_per_day"] for pl in p["placements"])
     return items

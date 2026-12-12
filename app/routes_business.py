@@ -446,7 +446,8 @@ def dashboard(_: dict = Depends(ANY_ROLE), conn: sqlite3.Connection = Depends(ge
             "on_air_by_support": [{"code": s["code"], "name": s["name"], "color": s["color"],
                                    "count": sum(1 for p in on_air if p["media"] == s["code"])}
                                   for s in supports if any(p["media"] == s["code"] for p in on_air)],
-            "expiring_7": sum(1 for p in on_air if p["expiry"]["level"] in ("today", "critical", "warning")),
+            "expiring_7": sum(1 for p in on_air if not p["expiry"].get("cycle")
+                              and p["expiry"]["level"] in ("today", "critical", "warning")),
             "productions_open": len(open_prods),
             "productions_late": sum(1 for p in open_prods if p["alert"]["level"] == "late"),
             "issues": sum(1 for i in issues if i["level"] == "error") + len(week["overloads"]),
