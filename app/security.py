@@ -123,7 +123,7 @@ def require_perm(perm: str) -> Callable[..., dict[str, Any]]:
 
 
 # Raccourcis : rôles et droits
-ANY_ROLE = require_roles(*config.ROLES)
+ANY_ROLE = current_user  # tout utilisateur connecté, quel que soit son profil
 ADMIN = require_roles("admin")
 CAN_CLIENTS = require_perm("clients")
 CAN_PRODUCTIONS = require_perm("productions")

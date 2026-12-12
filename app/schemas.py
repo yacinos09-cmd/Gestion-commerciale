@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-Role = Literal["admin", "commercial", "production", "lecture"]
+Role = Annotated[str, Field(min_length=2, max_length=40, pattern=r"^[a-z0-9_-]+$")]  # code d'un profil (table profiles)
 Code = Field(min_length=1, max_length=20, pattern=r"^[A-Z0-9_]+$")  # code d'une liste de référence
 Stage = Literal["BRIEF", "TOURNAGE", "MONTAGE", "VALIDATION", "PRET"]
 Permission = Literal["clients", "productions", "diffusion", "prospection", "courrier", "evenements"]
@@ -36,6 +36,12 @@ class UserIn(BaseModel):
     color: Optional[str] = HexColor
     job_title_id: Optional[int] = None
     permissions: Optional[list[Permission]] = None  # None : droits par défaut du rôle
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    permissions: list[Permission] = []
+    apply_to_users: bool = False  # modification : appliquer aussi ces droits aux utilisateurs du profil
 
 
 class ClientIn(BaseModel):
