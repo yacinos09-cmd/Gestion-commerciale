@@ -1,16 +1,16 @@
-RégieMédia — version exécutable
-================================
+STC 3.0 (Service Technico-Commercial) — version exécutable
+===========================================================
 
 1. Copiez ce dossier sur le poste qui servira de SERVEUR (il doit rester allumé
    pendant les heures de travail). La base de données sera créée dans un
    sous-dossier « data » à côté de l'exécutable : ne le supprimez pas.
 
 2. Lancez le serveur :
-   - Windows : double-cliquez sur RegieMedia.exe.
+   - Windows : double-cliquez sur STC.exe.
      Au premier lancement, Windows demande l'autorisation du pare-feu :
      cochez « Réseaux privés » puis « Autoriser l'accès ».
    - macOS : ouvrez le Terminal dans ce dossier et tapez :
-         xattr -dr com.apple.quarantine RegieMedia ; ./RegieMedia
+         xattr -dr com.apple.quarantine STC ; ./STC
      (la première commande retire le blocage Gatekeeper d'une application
      téléchargée et non signée).
 
@@ -34,5 +34,7 @@ Options utiles (à ajouter après le nom du programme) :
 
 Sauvegardes : automatiques chaque jour dans data/backups (14 conservées),
 et téléchargeables depuis « Paramètres & sauvegardes ». Les scans du courrier
-sont dans data/courrier (rangés par date) : sauvegardez tout le dossier data.
+sont dans data/courrier (rangés par date), les fichiers de la messagerie dans
+data/messagerie et les comptes rendus de réunion (PDF) dans data/reunions :
+sauvegardez tout le dossier data.
 Pour arrêter le serveur : fermez la fenêtre ou faites Ctrl+C.
