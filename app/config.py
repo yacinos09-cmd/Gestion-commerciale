@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "STC 3.0"  # Service Technico-Commercial
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 
 def _base_dir() -> Path:
@@ -131,7 +131,8 @@ MAIL_PRIORITIES = ("NORMALE", "URGENTE")
 MAIL_MAX_FILE_MB = 25
 CHAT_DIR = Path(os.environ.get("REGIE_CHAT_DIR", DATA_DIR / "messagerie")).resolve()
 MEETING_DIR = DATA_DIR / "reunions"
-CHAT_MAX_FILE_MB = 25
+CHAT_MAX_FILE_MB = 0  # taille maximale par défaut des pièces jointes (0 = sans limite, réglable par l'administrateur)
+AVATAR_DIR = DATA_DIR / "avatars"
 MEETING_DEFAULT_MIN = 60
 MEETING_TITLE = "Réunion du service commercial"
 MAIL_ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".pdf", ".txt"}

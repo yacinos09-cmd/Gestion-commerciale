@@ -137,3 +137,56 @@ def test_monthly_video_shows_days_left_this_month(client, team):
     e = client.get(f"/api/productions/{p['id']}", headers=admin).json()["expiry"]
     assert e["cycle"] and e["cycle_left"] == last - t.day + 1 and "ce mois" in e["label"] or "Dernier jour" in e["label"]
     assert e["real"]["days_left"] == 300
+
+
+def test_attachment_limit_set_by_admin(client, team):
+    admin, ids, h = team
+    a = h["chat-a"]
+    big = b"x" * (2 * 1024 * 1024)
+    # par défaut : aucune limite de taille
+    assert client.get("/api/chat/settings", headers=a).json()["max_file_mb"] == 0
+    r = client.post(f"/api/chat/dm/{ids['chat-b']}", headers=a, data={"body": ""}, files={"file": ("video.mp4", big, "video/mp4")})
+    assert r.status_code == 201 and r.json()["file_size"] == len(big)
+    # l'administrateur fixe 1 Mo : refusé au-delà ; seul l'administrateur peut régler
+    assert client.put("/api/chat/settings", headers=a, json={"max_file_mb": 1}).status_code == 403
+    assert client.put("/api/chat/settings", headers=admin, json={"max_file_mb": 1}).status_code == 200
+    r = client.post(f"/api/chat/dm/{ids['chat-b']}", headers=a, data={"body": ""}, files={"file": ("video.mp4", big, "video/mp4")})
+    assert r.status_code == 413 and "1 Mo" in r.json()["detail"]
+    assert client.put("/api/chat/settings", headers=admin, json={"max_file_mb": 0}).status_code == 200
+
+
+def test_profile_photo_and_initials(client, team):
+    admin, ids, h = team
+    a, b = h["chat-a"], h["chat-b"]
+    assert client.get("/api/profile/me", headers=a).json()["avatar"] is None
+    assert client.post("/api/profile/avatar", headers=a, files={"file": ("x.txt", b"hello", "text/plain")}).status_code == 422
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 200
+    r = client.post("/api/profile/avatar", headers=a, files={"file": ("moi.jpg", jpeg, "image/jpeg")})
+    assert r.status_code == 200 and r.json()["avatar"]
+    img = client.get(f"/api/avatars/{ids['chat-a']}", headers=b)
+    assert img.status_code == 200 and img.content == jpeg
+    users = {u["id"]: u for u in client.get("/api/chat/users", headers=b).json()}
+    assert users[ids["chat-a"]]["avatar"] and users[ids["chat-c"]]["avatar"] is None  # sans photo : initiales
+    # un utilisateur ne change pas la photo d'un autre ; l'administrateur peut
+    assert client.post(f"/api/profile/avatar?user_id={ids['chat-b']}", headers=a, files={"file": ("p.jpg", jpeg, "image/jpeg")}).status_code == 403
+    assert client.post(f"/api/profile/avatar?user_id={ids['chat-b']}", headers=admin, files={"file": ("p.jpg", jpeg, "image/jpeg")}).status_code == 200
+    assert client.delete("/api/profile/avatar", headers=a).json()["avatar"] is None
+    assert client.get(f"/api/avatars/{ids['chat-a']}", headers=b).status_code == 404
+
+
+def test_messages_waiting_for_offline_user_and_read_receipt(client, team):
+    admin, ids, h = team
+    a, c = h["chat-a"], h["chat-c"]
+    # C n'est pas connecté : les messages l'attendent
+    client.post(f"/api/chat/dm/{ids['chat-c']}", headers=a, data={"body": "Tu passes au studio ?"})
+    client.post(f"/api/chat/dm/{ids['chat-c']}", headers=a, data={"body": "Réponds quand tu arrives"})
+    pend = client.get("/api/chat/pending", headers=c).json()
+    conv = next(x for x in pend["conversations"] if x["user_id"] == ids["chat-a"])
+    assert conv["unread"] == 2 and conv["last"]["body"] == "Réponds quand tu arrives"
+    # A voit que ses messages ne sont pas encore lus, puis lus quand C ouvre la conversation
+    t = client.get(f"/api/chat/dm/{ids['chat-c']}", headers=a).json()
+    last_id = t["messages"][-1]["id"]
+    assert t["read_by_other"] < last_id
+    client.get(f"/api/chat/dm/{ids['chat-a']}", headers=c)
+    assert client.get(f"/api/chat/dm/{ids['chat-c']}", headers=a).json()["read_by_other"] >= last_id
+    assert not [x for x in client.get("/api/chat/pending", headers=c).json()["conversations"] if x["user_id"] == ids["chat-a"]]

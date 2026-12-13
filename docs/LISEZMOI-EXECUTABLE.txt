@@ -35,6 +35,7 @@ Options utiles (à ajouter après le nom du programme) :
 Sauvegardes : automatiques chaque jour dans data/backups (14 conservées),
 et téléchargeables depuis « Paramètres & sauvegardes ». Les scans du courrier
 sont dans data/courrier (rangés par date), les fichiers de la messagerie dans
-data/messagerie et les comptes rendus de réunion (PDF) dans data/reunions :
+data/messagerie, les comptes rendus de réunion (PDF) dans data/reunions
+et les photos de profil dans data/avatars :
 sauvegardez tout le dossier data.
 Pour arrêter le serveur : fermez la fenêtre ou faites Ctrl+C.
