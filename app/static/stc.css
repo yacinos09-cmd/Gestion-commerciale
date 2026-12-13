@@ -144,3 +144,27 @@ body:has(.ch-layout) .fab, body:has(.mt-room) .fab { display: none !important; }
   .mt-grid { grid-template-columns: minmax(0, 1fr); padding: 10px; }
   .stc-tile img { height: 22px; }
 }
+
+/* ---------- v3.1 : photos de profil, envoi de gros fichiers, accusés de lecture ---------- */
+.ch-av img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; background: #fff; }
+.ch-av.has-img { color: transparent; }
+.ch-av .ch-on { z-index: 1; }
+.cm-who { display: flex; align-items: center; gap: 6px; }
+.cm-who .ch-av { width: 20px; height: 20px; font-size: 8px; }
+.cm-tick { margin-left: 4px; font-weight: 700; color: var(--muted); letter-spacing: -2px; }
+.cm-tick.read { color: #2563eb; }
+.ch-progress { position: relative; height: 18px; border-radius: 9px; background: #e2e8f0; overflow: hidden; }
+.ch-progress i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: linear-gradient(90deg, #3b7dc4, #2e7d3e); transition: width .2s; }
+.ch-progress span { position: relative; display: block; font-size: 11px; line-height: 18px; padding: 0 8px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-thread.drop, .mt-chat.drop { outline: 3px dashed var(--accent); outline-offset: -6px; }
+.ub-av { display: inline-flex; vertical-align: middle; margin-right: 6px; }
+.ub-av .ch-av { width: 26px; height: 26px; font-size: 10px; }
+.photo-edit { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.photo-big .ch-av { width: 110px; height: 110px; font-size: 36px; }
+.av-btn { padding: 0; margin-right: 6px; border-radius: 50%; vertical-align: middle; }
+.av-btn .ch-av { width: 30px; height: 30px; font-size: 11px; }
+.pend-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 8px; }
+.pend-list .ch-item:last-child { border-bottom: 0; }
+@media (max-width: 860px) { .ub-av { margin-right: 0; } }
+.toasts, .toast { pointer-events: none; } /* les bandeaux ne bloquent jamais un bouton (ex. « Envoyer ») */
+td:has(> .av-btn) { white-space: nowrap; }
