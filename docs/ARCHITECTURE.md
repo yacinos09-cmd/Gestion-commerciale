@@ -61,7 +61,7 @@ settings (clé/valeur)
 
 | Table | Champs clés |
 |---|---|
-| `users` | id, username (unique), full_name, password_hash, role (code du profil : `admin`, `commercial`, `production`, `lecture` ou profil créé par l'administrateur), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
+| `users` | id, username (unique), full_name, password_hash, avatar (photo de profil, fichier dans data/avatars ; vide = initiales), role (code du profil : `admin`, `commercial`, `production`, `lecture` ou profil créé par l'administrateur), permissions (droits cochés, ex. `clients,diffusion,prospection`), job_title_id → ref_items (fonction), active, must_change_password, color (couleur du commercial) |
 | `profiles` | code (PK, stable), name (modifiable), permissions (droits proposés par défaut), builtin (profil d'origine), sort_order |
 | `chat_messages` | id, conv (`dm:<id1>:<id2>` ou `m:<id réunion>`), sender_id → users, kind (`msg` / `system`), body, file_path (relatif à data/messagerie), file_name, file_mime, file_size, created_at |
 | `chat_reads` | user_id, conv, last_id (dernier message lu : compteur de non lus) |
@@ -87,7 +87,7 @@ settings (clé/valeur)
 | `annual_events` | id, name, kind (`FIXE` grégorien / `HIJRI`), month, day, duration_days, notice_days (préavis de notification), color, active, notes |
 | `event_overrides` | event_id, occ_year (année grégorienne ou hégirienne), start_date corrigée, note, updated_by |
 | `audit_log` | id, user_id, action, entity, entity_id, details, created_at |
-| `settings` | key, value (nom de la station, seuils d'alerte) |
+| `settings` | key, value (nom de la station, seuils d'alerte, `chat_max_file_mb` : taille maximale d'une pièce jointe, 0 = sans limite) |
 
 **Règles calculées par le serveur**
 
@@ -96,7 +96,7 @@ settings (clé/valeur)
 - *Diffusion répétée* : un jour est diffusé s'il est dans la période, que son jour de la semaine est coché et, selon la répétition, qu'il tombe entre recur_from et recur_to du mois (31 = dernier jour ; « du 25 au 5 » chevauche deux mois) ou pendant une occurrence de l'événement lié (dates corrigées comprises). Entre deux passages, la production est « en pause » et figure dans les prochaines entrées à l'antenne. Modifier ou corriger un événement fige d'abord l'historique ; un événement utilisé par une diffusion en cours ne peut pas être supprimé.
 - *Contrats annuels* (calculé) : `A_VENIR`, `EN_COURS`, `A_RENOUVELER` (fin dans moins de `notice_days` jours), `EXPIRE`, `RENOUVELE`. Le tableau de bord affiche les contrats à renouveler et ceux expirés depuis moins de 30 jours sans renouvellement, avec les jours restants et le contact du client ; « Renouveler » crée le contrat suivant (du lendemain de la fin, pour un an) et arrête l'alerte.
 - *Vidéos qui reviennent (échéance)* : pour une diffusion mensuelle, l'échéance affichée est le nombre de jours de passage restants dans la fenêtre du mois en cours (aujourd'hui compris), ou « Reprend le … » entre deux fenêtres ; même principe pendant un événement annuel. La vraie date de fin reste affichée dès qu'elle entre dans le seuil d'alerte, et ces vidéos ne comptent pas dans « Sortent d'antenne ≤ 7 j ».
-- *Messagerie* : une conversation privée n'est lisible que par ses deux membres (messages et fichiers, contrôlé par le serveur) ; les messages sont poussés en temps réel aux seuls destinataires (WebSocket ciblé).
+- *Messagerie* : une conversation privée n'est lisible que par ses deux membres (messages et fichiers, contrôlé par le serveur) ; les messages sont poussés en temps réel aux seuls destinataires (WebSocket ciblé). Tous les messages sont enregistrés en base : un destinataire hors ligne les retrouve à sa connexion (`GET /api/chat/pending`, fenêtre « Pendant votre absence ») ; le poste vérifie aussi toutes les 30 s les messages arrivés pendant une coupure. Accusés de lecture à partir de `chat_reads` (dernier message lu par l'autre membre). Taille des pièces jointes : `chat_max_file_mb` (0 = sans limite), contrôlée par le serveur pendant l'envoi.
 - *Réunions* : lancées par un utilisateur ayant le droit `reunions` ; la durée est fixée par l'administrateur (sinon 60 min par défaut) qui peut la modifier ou terminer la réunion ; le serveur termine automatiquement les réunions dont la durée est écoulée (vérification toutes les 15 s). À la fin, le compte rendu PDF est créé (présents = participants ayant rejoint la réunion). Il est lisible par les participants, l'administrateur et les titulaires du droit `reunions`.
 - *Listes de référence* : un élément utilisé ne peut pas être supprimé (on le désactive) ; renommer un format met à jour les productions ; le code d'un support ne change jamais.
 - *Alerte de sortie d'antenne* : `expire`, `aujourd'hui`, `≤ 3 j`, `≤ 7 j`, `ok` selon `end_date − aujourd'hui`.
